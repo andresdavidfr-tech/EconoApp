@@ -55,6 +55,8 @@ export async function fetchUniversalVariables(country: 'AR' | 'BR'): Promise<Eco
             const prev = v.value;
             v.value = venta;
             v.lastUpdated = todayStr;
+            v.live = true;
+            v.fetchedAt = new Date().toISOString();
             v.prevPublishedValue = prev;
             v.change = Number((venta - prev).toFixed(2));
             v.changePercent = prev > 0 ? Number((((venta - prev) / prev) * 100).toFixed(2)) : 0;

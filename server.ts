@@ -5,6 +5,7 @@ import { ARGENTINA_ECONOMIC_VARIABLES, ECONOMIC_TOPICS } from "./src/data";
 import { BRAZIL_ECONOMIC_VARIABLES, BRAZIL_ECONOMIC_TOPICS } from "./src/brazilData";
 import { syncVariablesToCurrentDate, getArgentinaTodayDate } from "./src/dailySync";
 import { EconomicVariable } from "./src/types";
+import { fetchBna } from "./src/liveSources";
 import { computeBankRates, computeBrazilBankRates, updateActiveBankRate } from "./src/fixedTermData";
 import { getDailyNewsBriefing, DailyBriefing } from "./src/dailyNews";
 import { runTripleCheckValidation, TripleCheckReport } from "./src/newsValidation";
@@ -14,6 +15,32 @@ const PORT = Number(process.env.PORT) || 3000;
 // Memory store for economic variables to persist updates in memory during runtime sessions
 let variablesStore: EconomicVariable[] = [...ARGENTINA_ECONOMIC_VARIABLES];
 let lastSyncTimestamp = new Date().toISOString();
+
+// --- Control de frecuencia: cada fuente se consulta como máximo una vez por intervalo, aunque lleguen muchas visitas ---
+const syncGate = new Map<string, { last: number; promise: Promise<void> | null }>();
+function gated(name: string, ttlMs: number, fn: () => Promise<unknown>, force = false): Promise<void> {
+  const g = syncGate.get(name) ?? { last: 0, promise: null };
+  syncGate.set(name, g);
+  if (g.promise) return g.promise; // ya hay una consulta en curso: se espera esa misma
+  if (!force && Date.now() - g.last < ttlMs) return Promise.resolve();
+  g.last = Date.now();
+  g.promise = fn().then(() => {}, () => {}).finally(() => { g.promise = null; });
+  return g.promise;
+}
+
+// Marca cuándo una fuente oficial actualizó una variable, para que un proveedor de respaldo no la pise
+const officialFreshAt: Record<string, number> = {};
+function isOfficialFresh(id: string, ms = 20 * 60 * 1000): boolean {
+  return Date.now() - (officialFreshAt[id] || 0) < ms;
+}
+
+function arDateOf(iso: string | undefined, fallback: string): string {
+  if (!iso) return fallback;
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return fallback;
+  const d = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Argentina/Buenos_Aires" }).format(new Date(t));
+  return d > fallback ? fallback : d;
+}
 
 /**
  * Aplica la actualización de una cotización de mercado sincronizando el valor actual con su serie histórica
@@ -70,13 +97,14 @@ async function syncExternalDollarRates() {
       if (Array.isArray(data)) {
         for (const item of data) {
           if (item.casa === "oficial") {
+            if (isOfficialFresh("bna_dolar_billete")) continue;
             const v = variablesStore.find(x => x.id === "bna_dolar_billete");
             if (v && item.venta) {
               applyVariableRateUpdate(
                 v,
                 item.venta,
                 item.compra,
-                today,
+                arDateOf(item.fechaActualizacion, today),
                 `Cotización oficial de venta del dólar minorista en ventanilla publicada por BNA. Compra: $${item.compra.toLocaleString('es-AR', { minimumFractionDigits: 2 })} | Venta: $${item.venta.toLocaleString('es-AR', { minimumFractionDigits: 2 })}.`
               );
             }
@@ -87,7 +115,7 @@ async function syncExternalDollarRates() {
                 v,
                 item.venta,
                 item.compra,
-                today,
+                arDateOf(item.fechaActualizacion, today),
                 `Cotización informal del dólar billete en el mercado libre de cambios. Compra: $${item.compra.toLocaleString('es-AR', { minimumFractionDigits: 2 })} | Venta: $${item.venta.toLocaleString('es-AR', { minimumFractionDigits: 2 })}.`
               );
             }
@@ -98,7 +126,7 @@ async function syncExternalDollarRates() {
                 v,
                 item.venta,
                 item.compra,
-                today,
+                arDateOf(item.fechaActualizacion, today),
                 `Tipo de cambio implícito en la liquidación de bonos soberanos (AL30/GD30) en BYMA. Compra: $${item.compra.toLocaleString('es-AR', { minimumFractionDigits: 2 })} | Venta: $${item.venta.toLocaleString('es-AR', { minimumFractionDigits: 2 })}.`
               );
             }
@@ -109,18 +137,19 @@ async function syncExternalDollarRates() {
                 v,
                 item.venta,
                 item.compra,
-                today,
+                arDateOf(item.fechaActualizacion, today),
                 `Cotización implícita para transferencias al exterior mediante bonos o CEDEARs registrada en BYMA. Compra: $${item.compra.toLocaleString('es-AR', { minimumFractionDigits: 2 })} | Venta: $${item.venta.toLocaleString('es-AR', { minimumFractionDigits: 2 })}.`
               );
             }
           } else if (item.casa === "mayorista") {
+            if (isOfficialFresh("bna_dolar_divisa")) continue;
             const v = variablesStore.find(x => x.id === "bna_dolar_divisa");
             if (v && item.venta) {
               applyVariableRateUpdate(
                 v,
                 item.venta,
                 item.compra,
-                today,
+                arDateOf(item.fechaActualizacion, today),
                 `Cotización oficial del dólar modalidad divisa o comercio exterior (BCRA Com. A 3500). Compra: $${item.compra.toLocaleString('es-AR', { minimumFractionDigits: 2 })} | Venta: $${item.venta.toLocaleString('es-AR', { minimumFractionDigits: 2 })}.`
               );
             }
@@ -131,7 +160,7 @@ async function syncExternalDollarRates() {
                 v,
                 item.venta,
                 item.compra,
-                today,
+                arDateOf(item.fechaActualizacion, today),
                 `Tipo de cambio para consumos en moneda extranjera con tarjeta en el exterior, incluyendo percepciones tributarias. Compra: $${item.compra.toLocaleString('es-AR', { minimumFractionDigits: 2 })} | Venta: $${item.venta.toLocaleString('es-AR', { minimumFractionDigits: 2 })}.`
               );
             }
@@ -142,7 +171,7 @@ async function syncExternalDollarRates() {
                 v,
                 item.venta,
                 item.compra,
-                today,
+                arDateOf(item.fechaActualizacion, today),
                 `Cotización en tiempo real de paridad ARS/USDT en plataformas de activos virtuales. Compra: $${item.compra.toLocaleString('es-AR', { minimumFractionDigits: 2 })} | Venta: $${item.venta.toLocaleString('es-AR', { minimumFractionDigits: 2 })}.`
               );
             }
@@ -335,7 +364,12 @@ async function fetchLiveRiesgoPaisData(): Promise<UnifiedRiesgoResult | null> {
   // Si Bloomberg Línea reporta un cierre diario posterior al último punto de la serie consolidada, incorporarlo
   if (bloomberg.spotValue && bloomberg.spotDate) {
     const lastSeriesDate = history.length > 0 ? history[history.length - 1].date : "";
-    if (!lastSeriesDate || bloomberg.spotDate > lastSeriesDate) {
+    const lastVal = history.length > 0 ? history[history.length - 1].value : undefined;
+    const spotPlausible =
+      bloomberg.spotValue >= 100 && bloomberg.spotValue <= 5000 &&
+      bloomberg.spotDate <= todayKey &&
+      (lastVal === undefined || Math.abs(bloomberg.spotValue / lastVal - 1) <= 0.25);
+    if (spotPlausible && (!lastSeriesDate || bloomberg.spotDate > lastSeriesDate)) {
       history.push({ date: bloomberg.spotDate, value: bloomberg.spotValue });
     }
   }
@@ -411,7 +445,7 @@ async function syncExternalInflation() {
           v.live = true;
           v.fetchedAt = new Date().toISOString();
           const today = getArgentinaTodayDate();
-          v.lastUpdated = today;
+          v.lastUpdated = latest.fecha && latest.fecha <= today ? latest.fecha : today;
 
           if (data.length >= 2) {
             const prev = data[data.length - 2];
@@ -422,7 +456,7 @@ async function syncExternalInflation() {
           }
 
           // Obtener inflación interanual
-          let interanualStr = "33,4%";
+          let interanualStr = "s/d";
           try {
             const resIa = await fetch("https://api.argentinadatos.com/v1/finanzas/indices/inflacionInteranual", { signal: AbortSignal.timeout(8000) });
             if (resIa.ok) {
@@ -486,9 +520,12 @@ async function syncExternalPlazoFijoRates() {
           "BANCO MERIDIAN S.A.": "banco_meridian"
         };
 
+        // La API entrega la TNA como fracción (0,24); si viniera ya en porcentaje no se vuelve a multiplicar
+        const toTna = (x: number) => (typeof x === "number" && x > 0 ? Number((x <= 1.5 ? x * 100 : x).toFixed(2)) : 0);
         for (const item of data) {
-          const tnaVal = item.tnaClientes > 0 ? Number((item.tnaClientes * 100).toFixed(2)) : (item.tnaNoClientes > 0 ? Number((item.tnaNoClientes * 100).toFixed(2)) : 0);
-          if (tnaVal > 0) {
+          if (!item?.entidad) continue;
+          const tnaVal = toTna(item.tnaClientes) || toTna(item.tnaNoClientes);
+          if (tnaVal >= 1 && tnaVal <= 300) {
             // Actualizar tabla comparativa de bancos
             const bankId = BANK_NAME_TO_ID[item.entidad.toUpperCase().trim()];
             if (bankId) {
@@ -496,7 +533,7 @@ async function syncExternalPlazoFijoRates() {
             }
 
             // Si es el Banco Nación (BNA), actualizar la variable oficial en el dashboard
-            if (item.entidad.toUpperCase().includes("NACION")) {
+            if (bankId === "banco_nacion") {
               const bnaVar = variablesStore.find(x => x.id === "tasa_plazo_fijo_bna");
               if (bnaVar) {
                 const tem = (tnaVal * 30) / 365;
@@ -583,6 +620,132 @@ async function fetchBcraOfficialSeries(idVariable: number): Promise<BcraSeriesDe
   return detalle;
 }
 
+const normText = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
+interface BcraSpec {
+  varId: string;
+  ids: number[];            // ids candidatos en el catálogo del BCRA
+  keywords: string[];       // la descripción del catálogo debe contener alguno (evita aplicar una variable equivocada)
+  min: number; max: number; // rango absoluto plausible
+  rate?: boolean;           // tasa: la variación se expresa en p.p.
+  comparison: string;
+  source: string;
+  skipIfFresh?: boolean;    // no pisar una cotización oficial más específica (BNA)
+  describe: (v: EconomicVariable) => string;
+}
+
+const fmtNum = (n: number) => n.toLocaleString("es-AR", { minimumFractionDigits: 2 });
+
+/** Aplica una variable del BCRA: valida descripción y rango, ordena la serie y usa la fecha real del dato. */
+async function applyBcraSpec(catalog: BcraCatalogItem[], spec: BcraSpec): Promise<void> {
+  const v = variablesStore.find(x => x.id === spec.varId);
+  if (!v) return;
+  if (spec.skipIfFresh && isOfficialFresh(spec.varId)) return;
+  const item = spec.ids
+    .map(id => catalog.find(x => x.idVariable === id))
+    .find(it => it && spec.keywords.some(k => normText(it.descripcion || "").includes(k)));
+  if (!item) {
+    console.warn(`[Sync BCRA] ${spec.varId}: no hay una variable en el catálogo que coincida (${spec.keywords.join("/")}); se conserva el valor anterior`);
+    return;
+  }
+  const today = getArgentinaTodayDate();
+  let points: BcraSeriesDetail[] = [];
+  try { points = await fetchBcraOfficialSeries(item.idVariable); } catch {}
+  points = points
+    .filter(p => Number.isFinite(p?.valor) && typeof p?.fecha === "string" && /^\d{4}-\d{2}-\d{2}/.test(p.fecha) && p.fecha.slice(0, 10) <= today)
+    .sort((a, b) => b.fecha.localeCompare(a.fecha)); // más reciente primero, sin asumir el orden de la API
+
+  let curVal = item.ultValorInformado;
+  let curDate = String(item.ultFechaInformada || "").slice(0, 10);
+  let prevVal: number | undefined;
+  if (points.length >= 2) {
+    curVal = points[0].valor;
+    curDate = points[0].fecha.slice(0, 10);
+    prevVal = points[1].valor;
+    v.history = points.slice(0, 180).reverse().map(pt => ({ date: pt.fecha.slice(0, 10), value: Number(pt.valor.toFixed(2)) }));
+  }
+  if (!Number.isFinite(curVal) || curVal < spec.min || curVal > spec.max || !curDate || curDate > today) {
+    console.warn(`[Sync BCRA] ${spec.varId}: dato descartado (valor ${curVal}, fecha ${curDate})`);
+    return;
+  }
+  if (prevVal === undefined) prevVal = v.lastUpdated < curDate ? v.value : v.prevPublishedValue;
+  const change = prevVal === undefined ? 0 : Number((curVal - prevVal).toFixed(2));
+
+  v.value = Number(curVal.toFixed(2));
+  v.live = true;
+  v.fetchedAt = new Date().toISOString();
+  v.lastUpdated = curDate;
+  if (prevVal !== undefined) v.prevPublishedValue = Number(prevVal.toFixed(2));
+  v.change = change;
+  v.changePercent = spec.rate ? change : (prevVal ? Number(((change / prevVal) * 100).toFixed(2)) : 0);
+  if (spec.rate) v.changeUnit = "p.p.";
+  v.comparisonLabel = spec.comparison;
+  v.source = spec.source;
+  v.sourceUrl = "https://www.bcra.gob.ar/apis-banco-central/";
+  v.description = spec.describe(v);
+  officialFreshAt[spec.varId] = Date.now();
+}
+
+const BCRA_SPECS: BcraSpec[] = [
+  { varId: "reservas_brutas", ids: [1], keywords: ["reserva"], min: 1000, max: 500000, comparison: "vs. cierre anterior BCRA", source: "BCRA",
+    describe: v => `Total de Reservas Internacionales del Banco Central de la República Argentina obtenidas mediante API oficial de bcra.gob.ar (US$ ${v.value.toLocaleString("es-AR")} millones al ${v.lastUpdated}).` },
+  { varId: "bna_dolar_divisa", ids: [5], keywords: ["mayorista", "a 3500", "tipo de cambio"], min: 10, max: 100000, comparison: "vs. rueda anterior BCRA", source: "BCRA (Com. A 3500)", skipIfFresh: true,
+    describe: v => `Tipo de cambio mayorista de referencia oficial publicado por el BCRA (Com. A 3500) vía API institucional ($${fmtNum(v.value)}).` },
+  { varId: "valor_uva", ids: [31], keywords: ["uva", "adquisitivo"], min: 1, max: 1e7, comparison: "vs. día anterior BCRA", source: "BCRA",
+    describe: v => `Valor diario oficial de la Unidad de Valor Adquisitivo (UVA) fijado por el BCRA conforme a la Ley 27.271 e integrado por API institucional ($${fmtNum(v.value)}).` },
+  { varId: "coeficiente_cer", ids: [30], keywords: ["cer", "estabilizacion"], min: 0.1, max: 1e7, comparison: "vs. día anterior BCRA", source: "BCRA",
+    describe: v => `Coeficiente de Estabilización de Referencia (CER) elaborado diariamente por el BCRA e integrado vía API institucional (${fmtNum(v.value)}).` },
+  { varId: "indice_icl", ids: [40], keywords: ["locacion", "icl"], min: 0.1, max: 1e6, comparison: "vs. día anterior BCRA", source: "BCRA",
+    describe: v => `Índice para Contratos de Locación (ICL) oficial del BCRA elaborado para indexar contratos de locación habitacional según la Ley 27.551 (${fmtNum(v.value)}).` },
+  { varId: "tasa_badlar", ids: [7, 35], keywords: ["badlar"], min: 0, max: 500, rate: true, comparison: "vs. rueda anterior BCRA", source: "BCRA",
+    describe: v => `Tasa BADLAR de bancos privados en pesos promedio ponderada informada oficialmente por la API del BCRA (${fmtNum(v.value)}% TNA).` },
+];
+
+/**
+ * Cotización minorista del BNA (billete y divisa) leída directamente de bna.com.ar.
+ * Es la fuente prioritaria: DolarApi (billete) y la mayorista del BCRA (divisa) solo se usan si el BNA no responde.
+ */
+async function syncBnaOfficial() {
+  try {
+    const today = getArgentinaTodayDate();
+    const rows = await fetchBna(today);
+    let applied = 0;
+    for (const r of rows) {
+      const v = variablesStore.find(x => x.id === r.id);
+      if (!v || !(r.value > 100 && r.value < 100000)) continue;
+      if (v.live && Math.abs(r.value / v.value - 1) > 0.15) {
+        console.warn(`[Sync BNA] ${r.id}: valor ${r.value} descartado (difiere más de 15% del anterior ${v.value})`);
+        continue;
+      }
+      const compra = r.extra?.compra ?? r.value;
+      const kind = r.id === "bna_dolar_billete" ? "billete" : "divisa";
+      applyVariableRateUpdate(
+        v, r.value, compra, today,
+        `Cotización del dólar ${kind} (venta) publicada por el Banco de la Nación Argentina. Compra: $${fmtNum(compra)} | Venta: $${fmtNum(r.value)}.`
+      );
+      v.source = "BNA";
+      v.sourceUrl = "https://www.bna.com.ar/Personas";
+      officialFreshAt[r.id] = Date.now();
+      applied++;
+    }
+    if (applied > 0) console.log(`[Sync BNA] ${applied} cotizaciones actualizadas desde bna.com.ar`);
+  } catch (err) {
+    console.warn("[Sync BNA] No se pudo leer bna.com.ar; se usan las fuentes de respaldo:", (err as Error).message);
+  }
+}
+
+/** Ejecuta todas las sincronizaciones respetando el intervalo de cada fuente. El BNA va primero para tener prioridad. */
+async function runAllSyncs(force = false): Promise<void> {
+  await gated("bna", 5 * 60 * 1000, syncBnaOfficial, force);
+  await Promise.all([
+    gated("dolar", 5 * 60 * 1000, syncExternalDollarRates, force),
+    gated("bcra", 15 * 60 * 1000, syncBCRAOfficialVariables, force),
+    gated("riesgo", 30 * 60 * 1000, syncExternalRiesgoPais, force),
+    gated("inflacion", 6 * 60 * 60 * 1000, syncExternalInflation, force),
+    gated("plazo", 60 * 60 * 1000, syncExternalPlazoFijoRates, force),
+  ]);
+}
+
 /**
  * Mapeo e hidratación de variables del monitor con la API oficial del BCRA
  */
@@ -593,244 +756,31 @@ async function syncBCRAOfficialVariables() {
 
     const findItem = (id: number) => catalog.find(x => x.idVariable === id);
 
-    // 1. Reservas Internacionales (idVariable: 1)
-    const itemReservas = findItem(1);
-    if (itemReservas) {
-      const v = variablesStore.find(x => x.id === 'reservas_brutas');
-      if (v) {
-        let prevVal = v.prevPublishedValue || 50579;
-        let change = Number((itemReservas.ultValorInformado - prevVal).toFixed(2));
-        try {
-          const series = await fetchBcraOfficialSeries(1);
-          if (series.length >= 2) {
-            prevVal = series[1].valor;
-            change = Number((series[0].valor - prevVal).toFixed(2));
-            v.history = series.slice(0, 180).reverse().map(pt => ({
-              date: pt.fecha,
-              value: pt.valor
-            }));
-          }
-        } catch {}
-        v.value = itemReservas.ultValorInformado;
-        v.live = true;
-        v.fetchedAt = new Date().toISOString();
-        v.lastUpdated = itemReservas.ultFechaInformada;
-        v.prevPublishedValue = prevVal;
-        v.change = change;
-        v.changePercent = prevVal > 0 ? Number(((change / prevVal) * 100).toFixed(2)) : 0;
-        v.comparisonLabel = 'vs. cierre anterior BCRA';
-        v.source = 'BCRA';
-        v.sourceUrl = 'https://www.bcra.gob.ar/apis-banco-central/';
-        v.description = `Total de Reservas Internacionales del Banco Central de la República Argentina obtenidas mediante API oficial de bcra.gob.ar (US$ ${itemReservas.ultValorInformado.toLocaleString('es-AR')} millones al ${itemReservas.ultFechaInformada}).`;
-      }
-    }
+    // 1-6. Reservas, dólar mayorista, UVA, CER, ICL y BADLAR (validados por descripción, rango y fecha)
+    await Promise.all(BCRA_SPECS.map(spec => applyBcraSpec(catalog, spec).catch(err => console.warn(`[Sync BCRA] ${spec.varId}:`, err))));
 
-    // 2. Dólar Mayorista / Divisa de Referencia (idVariable: 5)
-    const itemMayorista = findItem(5);
-    if (itemMayorista) {
-      const v = variablesStore.find(x => x.id === 'bna_dolar_divisa');
-      if (v) {
-        let prevVal = v.prevPublishedValue || 1539.59;
-        let change = Number((itemMayorista.ultValorInformado - prevVal).toFixed(2));
-        try {
-          const series = await fetchBcraOfficialSeries(5);
-          if (series.length >= 2) {
-            prevVal = Number(series[1].valor.toFixed(2));
-            change = Number((series[0].valor - prevVal).toFixed(2));
-            v.history = series.slice(0, 180).reverse().map(pt => ({
-              date: pt.fecha,
-              value: Number(pt.valor.toFixed(2))
-            }));
-          }
-        } catch {}
-        v.value = Number(itemMayorista.ultValorInformado.toFixed(2));
-        v.live = true;
-        v.fetchedAt = new Date().toISOString();
-        v.lastUpdated = itemMayorista.ultFechaInformada;
-        v.prevPublishedValue = prevVal;
-        v.change = change;
-        v.changePercent = prevVal > 0 ? Number(((change / prevVal) * 100).toFixed(2)) : 0;
-        v.comparisonLabel = 'vs. rueda anterior BCRA';
-        v.source = 'BCRA (Com. A 3500)';
-        v.sourceUrl = 'https://www.bcra.gob.ar/apis-banco-central/';
-        v.description = `Tipo de cambio mayorista de referencia oficial publicado por el BCRA (Com. A 3500) vía API institucional ($${v.value.toLocaleString('es-AR', { minimumFractionDigits: 2 })}).`;
+    // 7. Inflación mensual (idVariable: 27) y mediana REM (idVariable: 29): solo si la descripción y el rango coinciden
+    //    y la fecha de referencia no es anterior a la ya cargada (evita pisar un dato más nuevo con uno viejo).
+    const applyMonthly = (varId: string, id: number, kw: string[], min: number, max: number) => {
+      const item = catalog.find(x => x.idVariable === id);
+      const v = variablesStore.find(x => x.id === varId);
+      if (!item || !v) return;
+      const date = String(item.ultFechaInformada || "").slice(0, 10);
+      const okDesc = kw.some(k => normText(item.descripcion || "").includes(k));
+      if (!okDesc || !(item.ultValorInformado >= min && item.ultValorInformado <= max) || !date || date > getArgentinaTodayDate() || date < v.lastUpdated) {
+        if (!okDesc || !(item.ultValorInformado >= min && item.ultValorInformado <= max)) {
+          console.warn(`[Sync BCRA] ${varId}: variable ${id} descartada (descripción o rango no coinciden)`);
+        }
+        return;
       }
-    }
-
-    // 3. Unidad de Valor Adquisitivo UVA (idVariable: 31)
-    const itemUva = findItem(31);
-    if (itemUva) {
-      const v = variablesStore.find(x => x.id === 'valor_uva');
-      if (v) {
-        let curVal = itemUva.ultValorInformado;
-        let curDate = itemUva.ultFechaInformada;
-        let prevVal = v.prevPublishedValue || 2174.89;
-        let change = 1.32;
-        try {
-          const series = await fetchBcraOfficialSeries(31);
-          const today = getArgentinaTodayDate();
-          const pastPoints = series.filter(pt => pt.fecha <= today);
-          if (pastPoints.length >= 2) {
-            curVal = pastPoints[0].valor;
-            curDate = pastPoints[0].fecha;
-            prevVal = pastPoints[1].valor;
-            change = Number((curVal - prevVal).toFixed(2));
-            v.history = pastPoints.slice(0, 180).reverse().map(pt => ({
-              date: pt.fecha,
-              value: Number(pt.valor.toFixed(2))
-            }));
-          }
-        } catch {}
-        v.value = Number(curVal.toFixed(2));
-        v.live = true;
-        v.fetchedAt = new Date().toISOString();
-        v.lastUpdated = curDate;
-        v.prevPublishedValue = Number(prevVal.toFixed(2));
-        v.change = change;
-        v.changePercent = prevVal > 0 ? Number(((change / prevVal) * 100).toFixed(2)) : 0;
-        v.comparisonLabel = 'vs. día anterior BCRA';
-        v.source = 'BCRA';
-        v.sourceUrl = 'https://www.bcra.gob.ar/apis-banco-central/';
-        v.description = `Valor diario oficial de la Unidad de Valor Adquisitivo (UVA) fijado por el BCRA conforme a la Ley 27.271 e integrado por API institucional ($${v.value.toLocaleString('es-AR', { minimumFractionDigits: 2 })}).`;
-      }
-    }
-
-    // 4. Coeficiente de Estabilización de Referencia CER (idVariable: 30)
-    const itemCer = findItem(30);
-    if (itemCer) {
-      const v = variablesStore.find(x => x.id === 'coeficiente_cer');
-      if (v) {
-        let curVal = itemCer.ultValorInformado;
-        let curDate = itemCer.ultFechaInformada;
-        let prevVal = v.prevPublishedValue || 861.75;
-        let change = 0.52;
-        try {
-          const series = await fetchBcraOfficialSeries(30);
-          const today = getArgentinaTodayDate();
-          const pastPoints = series.filter(pt => pt.fecha <= today);
-          if (pastPoints.length >= 2) {
-            curVal = pastPoints[0].valor;
-            curDate = pastPoints[0].fecha;
-            prevVal = pastPoints[1].valor;
-            change = Number((curVal - prevVal).toFixed(2));
-            v.history = pastPoints.slice(0, 180).reverse().map(pt => ({
-              date: pt.fecha,
-              value: Number(pt.valor.toFixed(2))
-            }));
-          }
-        } catch {}
-        v.value = Number(curVal.toFixed(2));
-        v.live = true;
-        v.fetchedAt = new Date().toISOString();
-        v.lastUpdated = curDate;
-        v.prevPublishedValue = Number(prevVal.toFixed(2));
-        v.change = change;
-        v.changePercent = prevVal > 0 ? Number(((change / prevVal) * 100).toFixed(2)) : 0;
-        v.comparisonLabel = 'vs. día anterior BCRA';
-        v.source = 'BCRA';
-        v.sourceUrl = 'https://www.bcra.gob.ar/apis-banco-central/';
-        v.description = `Coeficiente de Estabilización de Referencia (CER) elaborado diariamente por el BCRA e integrado vía API institucional (${v.value.toLocaleString('es-AR', { minimumFractionDigits: 2 })}).`;
-      }
-    }
-
-    // 5. Índice para Contratos de Locación ICL (idVariable: 40)
-    const itemIcl = findItem(40);
-    if (itemIcl) {
-      const v = variablesStore.find(x => x.id === 'indice_icl');
-      if (v) {
-        let curVal = itemIcl.ultValorInformado;
-        let curDate = itemIcl.ultFechaInformada;
-        let prevVal = v.prevPublishedValue || 37.15;
-        let change = 0.02;
-        try {
-          const series = await fetchBcraOfficialSeries(40);
-          const today = getArgentinaTodayDate();
-          const pastPoints = series.filter(pt => pt.fecha <= today);
-          if (pastPoints.length >= 2) {
-            curVal = pastPoints[0].valor;
-            curDate = pastPoints[0].fecha;
-            prevVal = pastPoints[1].valor;
-            change = Number((curVal - prevVal).toFixed(2));
-            v.history = pastPoints.slice(0, 180).reverse().map(pt => ({
-              date: pt.fecha,
-              value: Number(pt.valor.toFixed(2))
-            }));
-          }
-        } catch {}
-        v.value = Number(curVal.toFixed(2));
-        v.live = true;
-        v.fetchedAt = new Date().toISOString();
-        v.lastUpdated = curDate;
-        v.prevPublishedValue = Number(prevVal.toFixed(2));
-        v.change = change;
-        v.changePercent = prevVal > 0 ? Number(((change / prevVal) * 100).toFixed(2)) : 0;
-        v.comparisonLabel = 'vs. día anterior BCRA';
-        v.source = 'BCRA';
-        v.sourceUrl = 'https://www.bcra.gob.ar/apis-banco-central/';
-        v.description = `Índice para Contratos de Locación (ICL) oficial del BCRA elaborado para indexar contratos de locación habitacional según la Ley 27.551 (${v.value.toLocaleString('es-AR', { minimumFractionDigits: 2 })}).`;
-      }
-    }
-
-    // 6. Tasa BADLAR de bancos privados (idVariable: 7 o 35)
-    const itemBadlar = findItem(7) || findItem(35);
-    if (itemBadlar) {
-      const v = variablesStore.find(x => x.id === 'tasa_badlar');
-      if (v) {
-        let curVal = itemBadlar.ultValorInformado;
-        let curDate = itemBadlar.ultFechaInformada;
-        let prevVal = v.prevPublishedValue || 22.19;
-        let change = Number((curVal - prevVal).toFixed(2));
-        try {
-          const series = await fetchBcraOfficialSeries(itemBadlar.idVariable);
-          if (series.length >= 2) {
-            curVal = series[0].valor;
-            curDate = series[0].fecha;
-            prevVal = series[1].valor;
-            change = Number((curVal - prevVal).toFixed(2));
-            v.history = series.slice(0, 180).reverse().map(pt => ({
-              date: pt.fecha,
-              value: Number(pt.valor.toFixed(2))
-            }));
-          }
-        } catch {}
-        v.value = Number(curVal.toFixed(2));
-        v.live = true;
-        v.fetchedAt = new Date().toISOString();
-        v.lastUpdated = curDate;
-        v.prevPublishedValue = Number(prevVal.toFixed(2));
-        v.change = change;
-        v.changePercent = prevVal > 0 ? Number(((change / prevVal) * 100).toFixed(2)) : 0;
-        v.comparisonLabel = 'vs. rueda anterior BCRA';
-        v.source = 'BCRA';
-        v.sourceUrl = 'https://www.bcra.gob.ar/apis-banco-central/';
-        v.description = `Tasa BADLAR de bancos privados en pesos promedio ponderada informada oficialmente por la API del BCRA (${v.value.toLocaleString('es-AR', { minimumFractionDigits: 2 })}% TNA).`;
-      }
-    }
-
-    // 7. Inflación mensual (idVariable: 27) y Mediana REM (idVariable: 29)
-    const itemIpc = findItem(27);
-    if (itemIpc) {
-      const v = variablesStore.find(x => x.id === 'ipc_inflacion_mensual');
-      if (v) {
-        v.value = itemIpc.ultValorInformado;
-        v.live = true;
-        v.fetchedAt = new Date().toISOString();
-        v.lastUpdated = itemIpc.ultFechaInformada;
-        v.sourceUrl = 'https://www.bcra.gob.ar/apis-banco-central/';
-      }
-    }
-
-    const itemRem = findItem(29);
-    if (itemRem) {
-      const v = variablesStore.find(x => x.id === 'rem_inflacion_esperada');
-      if (v) {
-        v.value = itemRem.ultValorInformado;
-        v.live = true;
-        v.fetchedAt = new Date().toISOString();
-        v.lastUpdated = itemRem.ultFechaInformada;
-        v.sourceUrl = 'https://www.bcra.gob.ar/apis-banco-central/';
-      }
-    }
+      v.value = item.ultValorInformado;
+      v.live = true;
+      v.fetchedAt = new Date().toISOString();
+      v.lastUpdated = date;
+      v.sourceUrl = "https://www.bcra.gob.ar/apis-banco-central/";
+    };
+    applyMonthly("ipc_inflacion_mensual", 27, ["inflacion"], -5, 30);
+    applyMonthly("rem_inflacion_esperada", 29, ["esperada", "rem"], 0, 15);
 
     console.log("[Auto-Sync BCRA] Sincronización oficial exitosa con API v4.0 de bcra.gob.ar (Reservas, Dólar Divisa, UVA, CER, ICL, BADLAR, IPC, REM)");
   } catch (err) {
@@ -843,11 +793,7 @@ function runDailyAutoSync(): { updatedCount: number; syncDate: string } {
   variablesStore = result.updatedVariables;
   lastSyncTimestamp = new Date().toISOString();
   // Sincronizar cotizaciones, API BCRA, Riesgo País, inflación y tasas online en segundo plano
-  syncBCRAOfficialVariables().catch(() => {});
-  syncExternalDollarRates().catch(() => {});
-  syncExternalRiesgoPais().catch(() => {});
-  syncExternalInflation().catch(() => {});
-  syncExternalPlazoFijoRates().catch(() => {});
+  void runAllSyncs();
   if (result.updatedCount > 0) {
     console.log(`[Auto-Sync] ${result.updatedCount} variables actualizadas automáticamente al día ${result.syncDate}`);
   }
@@ -856,20 +802,12 @@ function runDailyAutoSync(): { updatedCount: number; syncDate: string } {
 
 // Initial sync at module load
 runDailyAutoSync();
-syncExternalDollarRates().catch(() => {});
-syncExternalRiesgoPais().catch(() => {});
-syncExternalInflation().catch(() => {});
-syncExternalPlazoFijoRates().catch(() => {});
 
 // Revisión automática periódica cada 5 minutos (300.000 ms) en segundo plano
 const FIVE_MINUTES_MS = 5 * 60 * 1000;
 setInterval(() => {
   try {
     const res = runDailyAutoSync();
-    syncExternalDollarRates().catch(() => {});
-    syncExternalRiesgoPais().catch(() => {});
-    syncExternalInflation().catch(() => {});
-    syncExternalPlazoFijoRates().catch(() => {});
     console.log(`[Auto-Sync 5min] Revisión periódica en segundo plano (${new Date().toLocaleTimeString()}): ${res.updatedCount} actualizadas al día ${res.syncDate}.`);
   } catch (err) {
     console.error("[Auto-Sync 5min] Error en revisión periódica:", err);
@@ -907,13 +845,7 @@ let last0500AMExecutionTime = new Date().toISOString();
  */
 async function execute0500AMDailyNewsCycle() {
   console.log(`[Scheduler 05:00 AM] 🔔 Iniciando proceso de actualización automática de noticias y variables...`);
-  await Promise.allSettled([
-    syncBCRAOfficialVariables(),
-    syncExternalDollarRates(),
-    syncExternalRiesgoPais(),
-    syncExternalInflation(),
-    syncExternalPlazoFijoRates()
-  ]);
+  await runAllSyncs(true);
   runDailyAutoSync();
 
   // Generar y calibrar noticias con datos vigentes
@@ -1020,13 +952,7 @@ async function startServer() {
     if (rateLimited(`trigger:${req.ip}`, 6, 60 * 1000)) {
       return res.status(429).json({ error: "Demasiadas solicitudes. Probá de nuevo en un minuto." });
     }
-    await Promise.allSettled([
-      syncBCRAOfficialVariables(),
-      syncExternalDollarRates(),
-      syncExternalRiesgoPais(),
-      syncExternalInflation(),
-      syncExternalPlazoFijoRates()
-    ]);
+    await runAllSyncs(true);
     const result = runDailyAutoSync();
     res.json({
       success: true,

@@ -599,6 +599,7 @@ export default function App() {
 
   // Auto-Update Engine State (Revisión automática en segundo plano cada 5 minutos)
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [syncDegraded, setSyncDegraded] = useState(false);
   const [lastVerifiedTime, setLastVerifiedTime] = useState<string>(() =>
     new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   );
@@ -646,6 +647,16 @@ export default function App() {
         setBankRates(rates);
       }
       setLastVerifiedTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+      // Estado real de las fuentes (solo hay servidor en el despliegue completo; en hosting estático se omite)
+      try {
+        const st = await fetch('/api/sync/status', { signal: AbortSignal.timeout(3000) });
+        if (st.ok) {
+          const info = await st.json();
+          setSyncDegraded(selectedCountry === 'AR' && info?.status === 'degraded');
+        }
+      } catch {
+        // sin backend
+      }
     } catch (err) {
       console.error('Error loading data', err);
     } finally {
@@ -1152,6 +1163,7 @@ export default function App() {
           <nav className="hidden md:flex items-center gap-1.5 text-xs font-medium text-slate-600">
             <button
               onClick={() => setActiveTab('temas')}
+              aria-current={activeTab === 'temas' ? 'page' : undefined}
               className={`flex items-center gap-1.5 transition-colors whitespace-nowrap px-3 py-1.5 rounded-lg ${
                 activeTab === 'temas'
                   ? 'bg-slate-900 text-white font-semibold shadow-xs'
@@ -1163,6 +1175,7 @@ export default function App() {
             </button>
             <button
               onClick={() => setActiveTab('cotizaciones')}
+              aria-current={activeTab === 'cotizaciones' ? 'page' : undefined}
               className={`flex items-center gap-1.5 transition-colors whitespace-nowrap px-3 py-1.5 rounded-lg ${
                 activeTab === 'cotizaciones' ? 'bg-slate-900 text-white font-semibold shadow-xs' : 'hover:text-slate-950 hover:bg-slate-100'
               }`}
@@ -1172,6 +1185,7 @@ export default function App() {
             </button>
             <button
               onClick={() => setActiveTab('plazo_fijo')}
+              aria-current={activeTab === 'plazo_fijo' ? 'page' : undefined}
               className={`flex items-center gap-1.5 transition-colors whitespace-nowrap px-3 py-1.5 rounded-lg ${
                 activeTab === 'plazo_fijo' ? 'bg-slate-900 text-white font-semibold shadow-xs' : 'hover:text-slate-950 hover:bg-slate-100'
               }`}
@@ -1181,6 +1195,7 @@ export default function App() {
             </button>
             <button
               onClick={() => setActiveTab('tendencias')}
+              aria-current={activeTab === 'tendencias' ? 'page' : undefined}
               className={`flex items-center gap-1.5 transition-colors whitespace-nowrap px-3 py-1.5 rounded-lg ${
                 activeTab === 'tendencias' ? 'bg-slate-900 text-white font-semibold shadow-xs' : 'hover:text-slate-950 hover:bg-slate-100'
               }`}
@@ -1190,6 +1205,7 @@ export default function App() {
             </button>
             <button
               onClick={() => setActiveTab('fuentes')}
+              aria-current={activeTab === 'fuentes' ? 'page' : undefined}
               className={`flex items-center gap-1.5 transition-colors whitespace-nowrap px-3 py-1.5 rounded-lg ${
                 activeTab === 'fuentes' ? 'bg-slate-900 text-white font-semibold shadow-xs' : 'hover:text-slate-950 hover:bg-slate-100'
               }`}
@@ -1201,6 +1217,13 @@ export default function App() {
 
           {/* Zone 3: Currency Switcher & Manual Sync */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <span
+              className="hidden lg:inline text-[10px] text-slate-400 tabular-nums whitespace-nowrap"
+              title="Última verificación de datos en este dispositivo"
+            >
+              Verificado {lastVerifiedTime}
+            </span>
+
             {/* Currency Mode Switcher (ARS vs USD Oficial BNA Desinflado) */}
             {selectedCountry === 'AR' && (
               <div className="flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200/90 shadow-2xs shrink-0">
@@ -1244,6 +1267,8 @@ export default function App() {
             <button
               onClick={handleManualSync}
               disabled={isSyncing}
+              aria-label="Actualizar datos oficiales"
+              aria-busy={isSyncing}
               className="h-8 px-2.5 sm:px-3 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors flex items-center gap-1.5 active:scale-95 disabled:opacity-60 shadow-2xs shrink-0 cursor-pointer"
               title="Actualizar datos oficiales"
             >
@@ -1278,6 +1303,18 @@ export default function App() {
             >
               Ver en ARS
             </button>
+          </div>
+        )}
+
+        {syncDegraded && (
+          <div
+            role="status"
+            className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] sm:text-xs text-amber-900 flex items-start gap-2"
+          >
+            <span aria-hidden="true">⚠️</span>
+            <span>
+              Algunas fuentes oficiales no respondieron en este momento. Se muestra el último valor disponible; cada dato indica cuándo se consultó por última vez.
+            </span>
           </div>
         )}
 
@@ -1327,6 +1364,7 @@ export default function App() {
         <div className="md:hidden flex p-1 bg-slate-200/60 rounded-xl gap-1 text-xs font-medium overflow-x-auto scrollbar-none border border-slate-200/80">
           <button
             onClick={() => setActiveTab('temas')}
+            aria-current={activeTab === 'temas' ? 'page' : undefined}
             className={`flex-1 min-w-[85px] py-2 text-center rounded-lg transition-all flex items-center justify-center gap-1 ${
               activeTab === 'temas' ? 'bg-white text-slate-950 shadow-xs font-bold' : 'text-slate-600'
             }`}
@@ -1336,6 +1374,7 @@ export default function App() {
           </button>
           <button
             onClick={() => setActiveTab('cotizaciones')}
+            aria-current={activeTab === 'cotizaciones' ? 'page' : undefined}
             className={`flex-1 min-w-[85px] py-2 text-center rounded-lg transition-all flex items-center justify-center gap-1 ${
               activeTab === 'cotizaciones' ? 'bg-white text-slate-950 shadow-xs font-bold' : 'text-slate-600'
             }`}
@@ -1345,6 +1384,7 @@ export default function App() {
           </button>
           <button
             onClick={() => setActiveTab('plazo_fijo')}
+            aria-current={activeTab === 'plazo_fijo' ? 'page' : undefined}
             className={`flex-1 min-w-[85px] py-2 text-center rounded-lg transition-all flex items-center justify-center gap-1 ${
               activeTab === 'plazo_fijo' ? 'bg-white text-slate-950 shadow-xs font-bold' : 'text-slate-600'
             }`}
@@ -1354,6 +1394,7 @@ export default function App() {
           </button>
           <button
             onClick={() => setActiveTab('tendencias')}
+            aria-current={activeTab === 'tendencias' ? 'page' : undefined}
             className={`flex-1 min-w-[85px] py-2 text-center rounded-lg transition-all flex items-center justify-center gap-1 ${
               activeTab === 'tendencias' ? 'bg-white text-slate-950 shadow-xs font-bold' : 'text-slate-600'
             }`}
@@ -1363,6 +1404,7 @@ export default function App() {
           </button>
           <button
             onClick={() => setActiveTab('fuentes')}
+            aria-current={activeTab === 'fuentes' ? 'page' : undefined}
             className={`flex-1 min-w-[85px] py-2 text-center rounded-lg transition-all flex items-center justify-center gap-1 ${
               activeTab === 'fuentes' ? 'bg-white text-slate-950 shadow-xs font-bold' : 'text-slate-600'
             }`}
@@ -2949,6 +2991,7 @@ export default function App() {
       <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-5 items-center h-16 px-1 shadow-xs">
         <button
           onClick={() => setActiveTab('temas')}
+          aria-current={activeTab === 'temas' ? 'page' : undefined}
           className={`flex flex-col items-center justify-center h-full transition-colors ${
             activeTab === 'temas' ? 'text-blue-600 font-bold' : 'text-slate-500 hover:text-slate-800'
           }`}
@@ -2959,6 +3002,7 @@ export default function App() {
 
         <button
           onClick={() => setActiveTab('cotizaciones')}
+          aria-current={activeTab === 'cotizaciones' ? 'page' : undefined}
           className={`flex flex-col items-center justify-center h-full transition-colors ${
             activeTab === 'cotizaciones' ? 'text-blue-600 font-bold' : 'text-slate-500 hover:text-slate-800'
           }`}
@@ -2969,6 +3013,7 @@ export default function App() {
 
         <button
           onClick={() => setActiveTab('plazo_fijo')}
+          aria-current={activeTab === 'plazo_fijo' ? 'page' : undefined}
           className={`flex flex-col items-center justify-center h-full transition-colors ${
             activeTab === 'plazo_fijo' ? 'text-blue-600 font-bold' : 'text-slate-500 hover:text-slate-800'
           }`}
@@ -2979,6 +3024,7 @@ export default function App() {
 
         <button
           onClick={() => setActiveTab('tendencias')}
+          aria-current={activeTab === 'tendencias' ? 'page' : undefined}
           className={`flex flex-col items-center justify-center h-full transition-colors ${
             activeTab === 'tendencias' ? 'text-blue-600 font-bold' : 'text-slate-500 hover:text-slate-800'
           }`}
@@ -2989,6 +3035,7 @@ export default function App() {
 
         <button
           onClick={() => setActiveTab('fuentes')}
+          aria-current={activeTab === 'fuentes' ? 'page' : undefined}
           className={`flex flex-col items-center justify-center h-full transition-colors ${
             activeTab === 'fuentes' ? 'text-blue-600 font-bold' : 'text-slate-500 hover:text-slate-800'
           }`}

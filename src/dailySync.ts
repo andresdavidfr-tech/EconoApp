@@ -107,30 +107,17 @@ export function syncVariablesToCurrentDate(variables: EconomicVariable[], target
         };
       }
 
-      if (historyCopy.length > 0) {
-        const lastIdx = historyCopy.length - 1;
-        const lastPoint = historyCopy[lastIdx];
-
-        if (missingDays <= 0 || lastPoint.date === todayStr) {
-          // Si ya está en la fecha de hoy, sincronizar el valor numérico exacto
-          historyCopy[lastIdx] = { date: todayStr, value: currentValue };
-        } else {
-          updatedCount++;
-          // Anexar días faltantes hasta hoy garantizando continuidad
-          const startVal = lastPoint.value;
-          for (let i = 1; i <= missingDays; i++) {
-            const stepDate = addDays(lastUpdated, i);
-            const fraction = i / missingDays;
-            const stepVal = Number((startVal + fraction * (currentValue - startVal)).toFixed(2));
-            historyCopy.push({
-              date: stepDate,
-              value: i === missingDays ? currentValue : stepVal
-            });
-          }
-        }
+      // La fecha y la historia reflejan únicamente lo que las fuentes publicaron: no se inventan días intermedios
+      // ni se marca el dato como "de hoy" si ninguna fuente lo confirmó (eso lo hace el servidor al consultar).
+      if (historyCopy.length === 0) {
+        historyCopy.push({ date: lastUpdated, value: currentValue });
       } else {
-        historyCopy.push({ date: todayStr, value: currentValue });
+        const lastIdx = historyCopy.length - 1;
+        if (String(historyCopy[lastIdx].date).slice(0, 10) === String(lastUpdated).slice(0, 10)) {
+          historyCopy[lastIdx] = { ...historyCopy[lastIdx], value: currentValue };
+        }
       }
+
       const trimmedHistory = historyCopy.slice(-1200);
 
       // Calcular cambio diario estrictamente contra la rueda / publicación anterior
@@ -175,7 +162,7 @@ export function syncVariablesToCurrentDate(variables: EconomicVariable[], target
         changeUnit,
         comparisonLabel: compLabel,
         prevPublishedValue: prevValue,
-        lastUpdated: todayStr,
+        lastUpdated,
         history: trimmedHistory
       };
     } else {
@@ -216,9 +203,6 @@ export function syncVariablesToCurrentDate(variables: EconomicVariable[], target
         ? 'vs. semestre anterior (s/s)'
         : 'vs. trimestre anterior (t/t)';
 
-      if (variable.lastUpdated !== todayStr) {
-        updatedCount++;
-      }
       return {
         ...variable,
         value: currentValue,
@@ -227,7 +211,7 @@ export function syncVariablesToCurrentDate(variables: EconomicVariable[], target
         changeUnit,
         comparisonLabel: compLabel,
         prevPublishedValue: prevValue,
-        lastUpdated: todayStr,
+        lastUpdated,
         history: historyCopy
       };
     }
