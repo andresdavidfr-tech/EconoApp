@@ -25,6 +25,26 @@ globalThis.fetch = async (input, init) => {
   const url = String(input?.url ?? input);
   const u = new URL(url, 'http://local');
   console.error(`FETCH ${u.host}${u.pathname}`);
+  const failDirect = process.env.MOCK_DIRECT_FAIL === '1';
+  if (u.host === 'apis.datos.gob.ar') {
+    if (failDirect) return json({}, 503);
+    // IPC nivel general: 40 meses, +2% mensual hasta el mes anterior al actual
+    const now = new Date(); const rows = [];
+    for (let i = 39; i >= 1; i--) { const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1)); rows.push([d.toISOString().slice(0, 10), Number((5000 * Math.pow(1.02, 40 - i)).toFixed(2))]); }
+    return json({ data: rows });
+  }
+  if (u.host === 'api.bcra.gob.ar' && u.pathname.includes('/transparencia/')) {
+    if (failDirect) return json({}, 503);
+    const mk = (n, c, tea, dias = 30, den = 'Plazo fijo tradicional') => ({ codigoEntidad: c, descripcionEntidad: n, fechaInformacion: day(0), denominacion: den, plazoMinimoInvertirDias: dias, tasaEfectivaAnualMinima: tea });
+    return json({ status: 200, results: [mk('BANCO DE LA NACION ARGENTINA', 11, 27.0), mk('BANCO DE LA NACION ARGENTINA', 11, 60, 30, 'Plazo fijo UVA'), mk('BANCO MACRO S.A.', 285, 28.5), mk('BANCO BBVA ARGENTINA S.A.', 17, 26.0), mk('BANCO DE GALICIA Y BUENOS AIRES S.A.', 7, 25.5)] });
+  }
+  if (u.host === 'api.bcb.gov.br') {
+    if (failDirect) return json({}, 503);
+    const code = Number(u.pathname.match(/sgs\.(\d+)/)[1]);
+    const base = { 1: 5.4, 10813: 5.39, 432: 14.75, 433: 0.4 }[code];
+    const f = (d) => { const [y, m, dd] = d.split('-'); return `${dd}/${m}/${y}`; };
+    return json(Array.from({ length: 5 }, (_, i) => ({ data: f(day(-(4 - i))), valor: String((base + i * 0.01).toFixed(4)) })));
+  }
   if (/api\.bcra\.gob\.ar/.test(u.host)) {
     const m = u.pathname.match(/monetarias\/(\d+)$/i);
     if (m) {

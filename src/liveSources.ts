@@ -36,89 +36,6 @@ const isIsoDate = (s: unknown): s is string => typeof s === 'string' && /^\d{4}-
 const daysBetween = (a: string, b: string) =>
   Math.abs(Date.parse(b.slice(0, 10)) - Date.parse(a.slice(0, 10))) / 86400000;
 
-/* ----------------------------- BCRA ----------------------------- */
-
-interface BcraRule { id: string; preferredId?: number; all: string[]; none?: string[]; tol: number | null }
-
-// Catálogo e identificación de variables del BCRA según https://www.bcra.gob.ar/apis-banco-central/
-export const BCRA_RULES: BcraRule[] = [
-  { id: 'reservas_brutas', preferredId: 1, all: ['reservas internacionales'], tol: null },
-  { id: 'bna_dolar_divisa', preferredId: 5, all: ['tipo de cambio mayorista', 'referencia'], tol: null },
-  { id: 'tasa_badlar', preferredId: 7, all: ['badlar', 'privados'], none: ['dolares'], tol: null },
-  { id: 'valor_uva', preferredId: 31, all: ['unidad de valor adquisitivo'], none: ['vivienda'], tol: null },
-  { id: 'coeficiente_cer', preferredId: 30, all: ['coeficiente de estabilizacion de referencia'], tol: null },
-  { id: 'indice_icl', preferredId: 40, all: ['contratos de locacion'], tol: null },
-];
-
-export function matchBcra(results: any[]): LiveValue[] {
-  const out: LiveValue[] = [];
-  for (const rule of BCRA_RULES) {
-    let hit = rule.preferredId ? results.find(r => Number(r?.idVariable) === rule.preferredId) : undefined;
-    if (!hit) {
-      hit = results.find(r => {
-        const d = normalize(String(r?.descripcion ?? ''));
-        return rule.all.every(k => d.includes(k)) && !(rule.none ?? []).some(k => d.includes(k));
-      });
-    }
-    if (!hit) continue;
-    const value = Number(hit.ultValorInformado);
-    const date = hit.ultFechaInformada;
-    if (!Number.isFinite(value) || !isIsoDate(date)) continue;
-    out.push({ id: rule.id, value, date: date.slice(0, 10), tol: rule.tol, srcId: Number(hit.idVariable) });
-  }
-  return out;
-}
-
-/** Serie histórica real de una variable (tolera las respuestas de v3.0 y v4.0). */
-export function parseBcraDetail(json: any): { date: string; value: number }[] {
-  const results: any[] = Array.isArray(json?.results) ? json.results : [];
-  const flat = results.flatMap(r => (Array.isArray(r?.detalle) ? r.detalle : [r]));
-  const byDate = new Map<string, number>();
-  for (const d of flat) {
-    const value = Number(d?.valor);
-    if (isIsoDate(d?.fecha) && Number.isFinite(value)) byDate.set(String(d.fecha).slice(0, 10), value);
-  }
-  return [...byDate.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, value]) => ({ date, value }));
-}
-
-async function fetchBcraHistory(version: string, id: number, today: string) {
-  const from = new Date(Date.parse(today) - 400 * 86400000).toISOString().slice(0, 10);
-  const json = await getJson(
-    `https://api.bcra.gob.ar/estadisticas/${version}/monetarias/${id}?desde=${from}&hasta=${today}&limit=1000`
-  );
-  return parseBcraDetail(json);
-}
-
-export async function fetchBcra(today: string): Promise<LiveValue[]> {
-  let lastErr: unknown;
-  for (const v of ['v3.0', 'v4.0']) {
-    try {
-      const json = await getJson(`https://api.bcra.gob.ar/estadisticas/${v}/monetarias`);
-      const results = Array.isArray(json?.results) ? json.results : [];
-      const found = matchBcra(results);
-      if (found.length === 0) {
-        lastErr = new Error(`BCRA ${v}: sin variables reconocibles`);
-        continue;
-      }
-      // Historia real (best-effort): si falla, se conserva solo el último valor
-      await Promise.all(found.map(async f => {
-        if (!f.srcId) return;
-        try {
-          const hist = await fetchBcraHistory(v, f.srcId, today);
-          const last = hist[hist.length - 1];
-          if (hist.length >= 20 && last && last.date === f.date && Math.abs(last.value / f.value - 1) < 1e-6) {
-            f.history = hist;
-          }
-        } catch { /* sin historia: se aplica solo el último valor */ }
-      }));
-      return found;
-    } catch (e) {
-      lastErr = e;
-    }
-  }
-  throw lastErr instanceof Error ? lastErr : new Error('BCRA no disponible');
-}
-
 /* ----------------------------- INDEC ----------------------------- */
 // API de Series de Tiempo (datos.gob.ar). Se piden valores crudos y se calcula la variación
 // localmente, para no depender de cómo expresa la API los porcentajes.
@@ -280,4 +197,113 @@ export async function fetchDolarApi(today: string, skipIds: Set<string>): Promis
   }
   if (out.length === 0) throw new Error('DolarApi: sin cotizaciones válidas');
   return out;
+}
+
+
+/* ------------------- INDEC: IPC con variación mensual e interanual ------------------- */
+
+export interface IpcIndec {
+  monthly: number;            // variación mensual % (del índice nivel general nacional)
+  monthlyPrev?: number;
+  yoy?: number;               // variación interanual %
+  date: string;               // mes de referencia (YYYY-MM-DD, primer día del mes)
+  history: { date: string; value: number }[];
+}
+
+/** Calcula mensual/interanual a partir del nivel del índice (series INDEC vía datos.gob.ar). */
+export function ipcFromIndex(rows: { date: string; value: number }[]): IpcIndec | null {
+  const sorted = [...rows].sort((a, b) => a.date.localeCompare(b.date));
+  const hist: { date: string; value: number }[] = [];
+  for (let i = 1; i < sorted.length; i++) {
+    const a = sorted[i - 1], b = sorted[i];
+    const gap = daysBetween(a.date, b.date);
+    if (a.value < 100 || b.value < 100 || gap < 26 || gap > 35) continue;
+    const pct = (b.value / a.value - 1) * 100;
+    if (pct < -3 || pct > 40) continue;
+    hist.push({ date: b.date.slice(0, 10), value: Number(pct.toFixed(1)) });
+  }
+  const lastRow = sorted[sorted.length - 1];
+  const last = hist[hist.length - 1];
+  if (!lastRow || !last || last.date !== lastRow.date.slice(0, 10)) return null;
+  const yearAgoKey = `${Number(lastRow.date.slice(0, 4)) - 1}${lastRow.date.slice(4, 7)}`;
+  const yearAgo = sorted.find(r => r.date.slice(0, 7).replace('-', '') === yearAgoKey.replace('-', ''));
+  const yoy = yearAgo && yearAgo.value > 0 ? Number(((lastRow.value / yearAgo.value - 1) * 100).toFixed(1)) : undefined;
+  return {
+    monthly: last.value,
+    monthlyPrev: hist.length >= 2 ? hist[hist.length - 2].value : undefined,
+    yoy,
+    date: last.date,
+    history: hist.slice(-24),
+  };
+}
+
+export async function fetchIpcIndec(): Promise<IpcIndec> {
+  const rows = await fetchSeries('148.3_INIVELNAL_DICI_M_26', 40);
+  const ipc = ipcFromIndex(rows);
+  if (!ipc) throw new Error('INDEC IPC: serie sin dato mensual consistente');
+  return ipc;
+}
+
+/* ------------- BCRA Régimen de Transparencia: plazos fijos ------------- */
+
+export interface PlazoFijoBcra { entidad: string; codigo?: number; tna: number; fecha?: string }
+
+/** TEA (%) → TNA (%) a 30 días. */
+export const teaToTna30 = (teaPct: number) =>
+  (Math.pow(1 + teaPct / 100, 30 / 365) - 1) * (365 / 30) * 100;
+
+export function parsePlazosFijos(json: any): PlazoFijoBcra[] {
+  const list: any[] = Array.isArray(json) ? json : Array.isArray(json?.results) ? json.results : [];
+  const best = new Map<string, PlazoFijoBcra>();
+  for (const r of list) {
+    const name = String(r?.descripcionEntidad ?? r?.nombreCompleto ?? '').trim();
+    const dias = Number(r?.plazoMinimoInvertirDias);
+    let tea = Number(r?.tasaEfectivaAnualMinima);
+    if (!name || !Number.isFinite(tea) || tea <= 0) continue;
+    if (tea <= 3) tea *= 100; // viene como fracción
+    if (!(dias >= 1 && dias <= 30)) continue;
+    if (/uva|ajust|precancel|d[oó]lar|usd|cer\b/i.test(String(r?.denominacion ?? ''))) continue;
+    const tna = teaToTna30(tea);
+    if (!(tna >= 1 && tna <= 300)) continue;
+    const prev = best.get(name);
+    if (!prev || tna > prev.tna) {
+      best.set(name, {
+        entidad: name,
+        codigo: Number.isFinite(Number(r?.codigoEntidad)) ? Number(r.codigoEntidad) : undefined,
+        tna: Number(tna.toFixed(2)),
+        fecha: isIsoDate(r?.fechaInformacion) ? String(r.fechaInformacion).slice(0, 10) : undefined,
+      });
+    }
+  }
+  return [...best.values()];
+}
+
+export async function fetchPlazosFijosBcra(): Promise<PlazoFijoBcra[]> {
+  const json = await getJson('https://api.bcra.gob.ar/transparencia/v1.0/PlazosFijos', 12000);
+  const out = parsePlazosFijos(json);
+  if (out.length < 3) throw new Error('BCRA Transparencia: respuesta sin plazos fijos reconocibles');
+  return out;
+}
+
+/* ---------------- Banco Central do Brasil (SGS) ---------------- */
+
+export interface SgsPoint { date: string; value: number }
+
+/** SGS devuelve fechas dd/MM/yyyy y valores como texto. */
+export function parseSgs(json: any): SgsPoint[] {
+  if (!Array.isArray(json)) return [];
+  return json
+    .map((r: any) => {
+      const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(String(r?.data ?? ''));
+      const value = Number(String(r?.valor ?? '').replace(',', '.'));
+      return m && Number.isFinite(value) ? { date: `${m[3]}-${m[2]}-${m[1]}`, value } : null;
+    })
+    .filter((x): x is SgsPoint => !!x)
+    .sort((a, b) => a.date.localeCompare(b.date));
+}
+
+export async function fetchSgs(code: number, last = 13): Promise<SgsPoint[]> {
+  const pts = parseSgs(await getJson(`https://api.bcb.gov.br/dados/serie/bcdata.sgs.${code}/dados/ultimos/${last}?formato=json`));
+  if (pts.length === 0) throw new Error(`BCB SGS ${code}: sin datos`);
+  return pts;
 }

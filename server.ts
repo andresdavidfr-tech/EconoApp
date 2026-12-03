@@ -5,7 +5,7 @@ import { ARGENTINA_ECONOMIC_VARIABLES, ECONOMIC_TOPICS } from "./src/data";
 import { BRAZIL_ECONOMIC_VARIABLES, BRAZIL_ECONOMIC_TOPICS } from "./src/brazilData";
 import { syncVariablesToCurrentDate, getArgentinaTodayDate } from "./src/dailySync";
 import { EconomicVariable } from "./src/types";
-import { fetchBna } from "./src/liveSources";
+import { fetchBna, fetchIpcIndec, fetchPlazosFijosBcra, fetchSgs } from "./src/liveSources";
 import { computeBankRates, computeBrazilBankRates, updateActiveBankRate } from "./src/fixedTermData";
 import { getDailyNewsBriefing, DailyBriefing } from "./src/dailyNews";
 import { runTripleCheckValidation, TripleCheckReport } from "./src/newsValidation";
@@ -178,21 +178,7 @@ async function syncExternalDollarRates() {
           }
         }
 
-        // Garantizar coherencia matemática estricta del Dólar Tarjeta (+30% sobre oficial minorista BNA)
-        const bnaVar = variablesStore.find(x => x.id === "bna_dolar_billete");
-        const tarjetaVar = variablesStore.find(x => x.id === "dolar_tarjeta");
-        if (bnaVar && tarjetaVar) {
-          const expectedVenta = Number((bnaVar.value * 1.30).toFixed(2));
-          const prevBna = bnaVar.prevPublishedValue || (bnaVar.value - bnaVar.change);
-          const expectedPrev = Number((prevBna * 1.30).toFixed(2));
-          tarjetaVar.value = expectedVenta;
-          tarjetaVar.prevPublishedValue = expectedPrev;
-          tarjetaVar.change = Number((expectedVenta - expectedPrev).toFixed(2));
-          tarjetaVar.changePercent = bnaVar.changePercent;
-          tarjetaVar.lastUpdated = bnaVar.lastUpdated;
-          tarjetaVar.comparisonLabel = bnaVar.comparisonLabel;
-          tarjetaVar.description = `Tipo de cambio para consumos en moneda extranjera con tarjeta en el exterior (alícuota 30% sobre minorista BNA: $${bnaVar.value.toFixed(2)} × 1,30 = $${expectedVenta.toFixed(2)}).`;
-        }
+        recomputeTarjeta();
 
         console.log("[Auto-Sync] Cotizaciones del dólar actualizadas en tiempo real con DolarApi al día", today);
       }
@@ -429,10 +415,74 @@ async function syncExternalRiesgoPais() {
   }
 }
 
+const BANK_NAME_TO_ID: Record<string, string> = {
+  "BANCO DE LA NACION ARGENTINA": "banco_nacion",
+  "BANCO DE GALICIA Y BUENOS AIRES S.A.": "banco_galicia",
+  "BANCO BBVA ARGENTINA S.A.": "banco_bbva",
+  "BANCO SANTANDER ARGENTINA S.A.": "banco_santander",
+  "BANCO DE LA PROVINCIA DE BUENOS AIRES": "banco_provincia",
+  "BANCO MACRO S.A.": "banco_macro",
+  "INDUSTRIAL AND COMMERCIAL BANK OF CHINA (ARGENTINA) S.A.U.": "banco_icbc",
+  "BANCO DE LA CIUDAD DE BUENOS AIRES": "banco_ciudad",
+  "BANCO PATAGONIA S.A.": "banco_patagonia",
+  "BANCO CREDICOOP COOPERATIVO LIMITADO": "banco_credicoop",
+  "BANCO BICA S.A.": "banco_bica",
+  "BANCO CMF S.A.": "banco_cmf",
+  "BANCO HIPOTECARIO S.A.": "banco_hipotecario",
+  "BANCO VOII S.A.": "banco_voii",
+  "BANCO DEL SOL S.A.": "banco_del_sol",
+  "BANCO MERIDIAN S.A.": "banco_meridian"
+};
+
+/** Dólar tarjeta = minorista BNA (billete) × 1,30. Se recalcula tras cualquier actualización del BNA o de DolarApi. */
+function recomputeTarjeta() {
+  const bnaVar = variablesStore.find(x => x.id === "bna_dolar_billete");
+  const tarjetaVar = variablesStore.find(x => x.id === "dolar_tarjeta");
+  if (!bnaVar || !tarjetaVar) return;
+  const expectedVenta = Number((bnaVar.value * 1.30).toFixed(2));
+  const prevBna = bnaVar.prevPublishedValue || (bnaVar.value - bnaVar.change);
+  const expectedPrev = Number((prevBna * 1.30).toFixed(2));
+  tarjetaVar.value = expectedVenta;
+  tarjetaVar.prevPublishedValue = expectedPrev;
+  tarjetaVar.change = Number((expectedVenta - expectedPrev).toFixed(2));
+  tarjetaVar.changePercent = bnaVar.changePercent;
+  tarjetaVar.lastUpdated = bnaVar.lastUpdated;
+  tarjetaVar.comparisonLabel = bnaVar.comparisonLabel;
+  tarjetaVar.description = `Tipo de cambio para consumos en moneda extranjera con tarjeta en el exterior (alícuota 30% sobre minorista BNA: $${bnaVar.value.toFixed(2)} × 1,30 = $${expectedVenta.toFixed(2)}).`;
+}
+
 /**
  * Relevamiento en tiempo real de la inflación de Argentina mediante API pública (INDEC)
  */
 async function syncExternalInflation() {
+  // Fuente directa: INDEC (serie del índice IPC nacional vía API de Series de Tiempo de datos.gob.ar)
+  try {
+    const ipc = await fetchIpcIndec();
+    const v = variablesStore.find(x => x.id === "ipc_inflacion_mensual");
+    if (v) {
+      v.value = ipc.monthly;
+      v.live = true;
+      v.fetchedAt = new Date().toISOString();
+      v.lastUpdated = ipc.date;
+      v.source = "INDEC";
+      v.sourceUrl = "https://www.indec.gob.ar/indec/web/Nivel4-Tema-3-5-31";
+      if (ipc.monthlyPrev !== undefined) {
+        v.prevPublishedValue = ipc.monthlyPrev;
+        v.change = Number((ipc.monthly - ipc.monthlyPrev).toFixed(2));
+        v.changePercent = v.change;
+        v.changeUnit = 'p.p.';
+      }
+      v.history = ipc.history;
+      const ia = ipc.yoy !== undefined ? `${ipc.yoy.toLocaleString('es-AR')}%` : "s/d";
+      v.description = `Variación mensual del IPC nacional (nivel general) calculada sobre el índice oficial del INDEC (${ipc.monthly.toLocaleString('es-AR')}% mensual, interanual: ${ia}).`;
+      officialFreshAt["ipc_inflacion_mensual"] = Date.now();
+      console.log(`[Sync INDEC] IPC ${ipc.monthly}% mensual (${ia} i.a.), mes de referencia ${ipc.date}`);
+      return;
+    }
+  } catch (err) {
+    console.warn("[Sync INDEC] IPC directo no disponible, se usa ArgentinaDatos como respaldo:", (err as Error).message);
+  }
+  if (isOfficialFresh("ipc_inflacion_mensual")) return;
   try {
     const res = await fetch("https://api.argentinadatos.com/v1/finanzas/indices/inflacion", { signal: AbortSignal.timeout(8000) });
     if (res.ok) {
@@ -491,6 +541,35 @@ async function syncExternalInflation() {
  * Relevamiento en tiempo real de tasas de plazo fijo de bancos informadas al BCRA
  */
 async function syncExternalPlazoFijoRates() {
+  // Fuente directa: BCRA, Régimen de Transparencia (tasas informadas por las entidades; TEA → TNA a 30 días)
+  try {
+    const rows = await fetchPlazosFijosBcra();
+    const today = getArgentinaTodayDate();
+    let applied = 0;
+    for (const r of rows) {
+      const bankId = BANK_NAME_TO_ID[r.entidad.toUpperCase().trim()];
+      if (!bankId) continue;
+      updateActiveBankRate(bankId, r.tna, today);
+      applied++;
+      if (bankId === "banco_nacion") {
+        const bnaVar = variablesStore.find(x => x.id === "tasa_plazo_fijo_bna");
+        if (bnaVar) {
+          const tem = (r.tna * 30) / 365;
+          applyVariableRateUpdate(bnaVar, r.tna, r.tna, today,
+            `Tasa nominal anual a 30 días del Banco de la Nación Argentina según el Régimen de Transparencia del BCRA (${r.tna.toFixed(2)}% TNA | ${tem.toFixed(2)}% mensual), convertida desde la TEA informada.`);
+          officialFreshAt["tasa_plazo_fijo_bna"] = Date.now();
+        }
+      }
+    }
+    if (applied >= 3) {
+      console.log(`[Sync BCRA Transparencia] ${applied} tasas de plazo fijo actualizadas`);
+      return;
+    }
+    console.warn("[Sync BCRA Transparencia] pocas entidades reconocidas, se usa respaldo");
+  } catch (err) {
+    console.warn("[Sync BCRA Transparencia] no disponible, se usa ArgentinaDatos como respaldo:", (err as Error).message);
+  }
+  if (isOfficialFresh("tasa_plazo_fijo_bna")) return;
   try {
     const res = await fetch("https://api.argentinadatos.com/v1/finanzas/tasas/plazoFijo", { signal: AbortSignal.timeout(8000) });
     if (res.ok) {
@@ -501,24 +580,6 @@ async function syncExternalPlazoFijoRates() {
       }>;
       if (Array.isArray(data) && data.length > 0) {
         const today = getArgentinaTodayDate();
-        const BANK_NAME_TO_ID: Record<string, string> = {
-          "BANCO DE LA NACION ARGENTINA": "banco_nacion",
-          "BANCO DE GALICIA Y BUENOS AIRES S.A.": "banco_galicia",
-          "BANCO BBVA ARGENTINA S.A.": "banco_bbva",
-          "BANCO SANTANDER ARGENTINA S.A.": "banco_santander",
-          "BANCO DE LA PROVINCIA DE BUENOS AIRES": "banco_provincia",
-          "BANCO MACRO S.A.": "banco_macro",
-          "INDUSTRIAL AND COMMERCIAL BANK OF CHINA (ARGENTINA) S.A.U.": "banco_icbc",
-          "BANCO DE LA CIUDAD DE BUENOS AIRES": "banco_ciudad",
-          "BANCO PATAGONIA S.A.": "banco_patagonia",
-          "BANCO CREDICOOP COOPERATIVO LIMITADO": "banco_credicoop",
-          "BANCO BICA S.A.": "banco_bica",
-          "BANCO CMF S.A.": "banco_cmf",
-          "BANCO HIPOTECARIO S.A.": "banco_hipotecario",
-          "BANCO VOII S.A.": "banco_voii",
-          "BANCO DEL SOL S.A.": "banco_del_sol",
-          "BANCO MERIDIAN S.A.": "banco_meridian"
-        };
 
         // La API entrega la TNA como fracción (0,24); si viniera ya en porcentaje no se vuelve a multiplicar
         const toTna = (x: number) => (typeof x === "number" && x > 0 ? Number((x <= 1.5 ? x * 100 : x).toFixed(2)) : 0);
@@ -606,16 +667,18 @@ async function fetchBcraOfficialSeries(idVariable: number): Promise<BcraSeriesDe
   if (cached && now - cached.timestamp < BCRA_CACHE_TTL_MS) {
     return cached.data;
   }
-  const res = await fetch(`https://api.bcra.gob.ar/estadisticas/v4.0/Monetarias/${idVariable}`, {
-    headers: {
-      "User-Agent": "Mozilla/5.0 (compatible; EconoApp/1.0; +https://www.bcra.gob.ar)",
-      "Accept": "application/json"
-    },
-    signal: AbortSignal.timeout(9000)
-  });
+  const headers = { "User-Agent": "Mozilla/5.0 (compatible; EconoApp/1.0; +https://www.bcra.gob.ar)", "Accept": "application/json" };
+  const base = `https://api.bcra.gob.ar/estadisticas/v4.0/Monetarias/${idVariable}`;
+  const today = getArgentinaTodayDate();
+  const from = new Date(Date.parse(today) - 200 * 86400000).toISOString().slice(0, 10);
+  // Ventana explícita (evita depender del tope por defecto); si la API la rechaza, se reintenta sin parámetros
+  let res = await fetch(`${base}?desde=${from}&hasta=${today}&limit=1000`, { headers, signal: AbortSignal.timeout(9000) });
+  if (res.status === 400 || res.status === 422) {
+    res = await fetch(base, { headers, signal: AbortSignal.timeout(9000) });
+  }
   if (!res.ok) throw new Error(`BCRA series error id ${idVariable}: HTTP ${res.status}`);
   const json = await res.json();
-  const detalle: BcraSeriesDetail[] = json?.results?.[0]?.detalle || [];
+  const detalle: BcraSeriesDetail[] = json?.results?.[0]?.detalle || json?.results || [];
   bcraSeriesCache.set(idVariable, { data: detalle, timestamp: now });
   return detalle;
 }
@@ -734,6 +797,46 @@ async function syncBnaOfficial() {
   }
 }
 
+/**
+ * Brasil: variables con serie pública del Banco Central do Brasil (SGS), consultadas directamente.
+ * El resto de las variables brasileñas sigue siendo de referencia estática.
+ */
+const BCB_SGS_MAP: Array<{ id: string; code: number; min: number; max: number; kind: "level" | "rate" }> = [
+  { id: "bcb_dolar_ptax_venda", code: 1, min: 1, max: 20, kind: "level" },
+  { id: "bcb_dolar_ptax_compra", code: 10813, min: 1, max: 20, kind: "level" },
+  { id: "bcb_selic_meta", code: 432, min: 0, max: 100, kind: "rate" },
+  { id: "ibge_ipca_mensal", code: 433, min: -3, max: 10, kind: "level" },
+];
+
+async function syncBrazilBcb() {
+  const today = getArgentinaTodayDate();
+  await Promise.all(BCB_SGS_MAP.map(async spec => {
+    try {
+      const v = BRAZIL_ECONOMIC_VARIABLES.find(x => x.id === spec.id);
+      if (!v) return;
+      const pts = (await fetchSgs(spec.code, spec.kind === "level" && spec.code === 433 ? 24 : 20)).filter(p => p.date <= today);
+      const last = pts[pts.length - 1];
+      if (!last || last.value < spec.min || last.value > spec.max) return;
+      const prev = pts[pts.length - 2];
+      v.value = last.value;
+      v.live = true;
+      v.fetchedAt = new Date().toISOString();
+      v.lastUpdated = last.date;
+      if (prev) {
+        v.prevPublishedValue = prev.value;
+        v.change = Number((last.value - prev.value).toFixed(4));
+        v.changePercent = spec.kind === "rate" ? v.change : (prev.value ? Number(((v.change / Math.abs(prev.value)) * 100).toFixed(2)) : 0);
+      }
+      // Se conserva la historia larga existente y se incorporan los puntos reales de la serie
+      const byDate = new Map((v.history || []).map(h => [h.date, h.value] as [string, number]));
+      for (const p of pts) byDate.set(p.date, p.value);
+      v.history = [...byDate.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, value]) => ({ date, value }));
+    } catch (err) {
+      console.warn(`[Sync BCB] ${spec.id}: ${(err as Error).message}`);
+    }
+  }));
+}
+
 /** Ejecuta todas las sincronizaciones respetando el intervalo de cada fuente. El BNA va primero para tener prioridad. */
 async function runAllSyncs(force = false): Promise<void> {
   await gated("bna", 5 * 60 * 1000, syncBnaOfficial, force);
@@ -743,7 +846,9 @@ async function runAllSyncs(force = false): Promise<void> {
     gated("riesgo", 30 * 60 * 1000, syncExternalRiesgoPais, force),
     gated("inflacion", 6 * 60 * 60 * 1000, syncExternalInflation, force),
     gated("plazo", 60 * 60 * 1000, syncExternalPlazoFijoRates, force),
+    gated("brasil", 60 * 60 * 1000, syncBrazilBcb, force),
   ]);
+  recomputeTarjeta();
 }
 
 /**
