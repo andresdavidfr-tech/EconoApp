@@ -47,7 +47,7 @@ import {
   BRAZIL_OFFICIAL_QUOTES
 } from './brazilData';
 import { computeBankRates, computeBrazilBankRates } from './fixedTermData';
-import { getArgentinaTodayDate, formatToDayMonthYear, syncVariablesToCurrentDate } from './dailySync';
+import { getArgentinaTodayDate, formatToDayMonthYear, syncVariablesToCurrentDate, getPrevPoint, getVariation } from './dailySync';
 import { fetchUniversalVariables, fetchUniversalBankRates } from './clientSync';
 import { ArgentinaFlag, BrazilFlag } from './components/FlagIcons';
 import { TopicTechVisualizer } from './components/TopicTechVisualizer';
@@ -833,15 +833,14 @@ export default function App() {
       }
     } else {
       // Para series diarias (cotizaciones, tasas, etc.)
-      const refDate = new Date();
+      const refDate = new Date(`${todayStr}T12:00:00Z`);
       let daysToSubtract = 90;
       if (chartRange === '30D') daysToSubtract = 30;
       else if (chartRange === '90D') daysToSubtract = 90;
       else if (chartRange === '1Y') daysToSubtract = 365;
       else if (chartRange === '3Y') daysToSubtract = 365 * 3;
 
-      const cutoffDate = new Date(refDate);
-      cutoffDate.setDate(refDate.getDate() - daysToSubtract);
+      const cutoffDate = new Date(refDate.getTime() - daysToSubtract * 86400000);
       const cutoffStr = cutoffDate.toISOString().split('T')[0];
 
       const filtered = activeVar.history.filter(point => point.date >= cutoffStr && point.date <= todayStr);
@@ -861,19 +860,24 @@ export default function App() {
     // Sincronización final: garantizar que el último punto del gráfico coincida exactamente con activeVar.value
     if (result.length > 0) {
       const copy = [...result];
-      const activeDate = activeVar.lastUpdated || todayStr;
-      copy[copy.length - 1] = { ...copy[copy.length - 1], value: activeVar.value };
+      const activeDate = String(activeVar.lastUpdated || todayStr).slice(0, 10);
+      const lastDate = String(copy[copy.length - 1].date).slice(0, 10);
+      if (lastDate < activeDate) {
+        copy.push({ date: activeDate, value: activeVar.value });
+      } else if (lastDate === activeDate) {
+        copy[copy.length - 1] = { ...copy[copy.length - 1], value: activeVar.value };
+      }
 
       // Si el usuario activó la opción de ver series en USD Oficial desinfladas
       if (selectedCountry === 'AR' && isUsdMeasureMode && isVariableEligibleForUsdConversion(activeVar)) {
-        return deflateHistoricalSeriesToUsd(copy, officialDollarRate);
+        return deflateHistoricalSeriesToUsd(copy, officialDollarRate, variables.find(v => v.id === 'bna_dolar_divisa')?.history);
       }
 
       return copy;
     }
 
     return result;
-  }, [activeVar, chartRange, isUsdMeasureMode, selectedCountry, officialDollarRate]);
+  }, [activeVar, chartRange, isUsdMeasureMode, selectedCountry, officialDollarRate, variables]);
 
   // Statistical indicators
   const chartStats = useMemo(() => {
@@ -881,13 +885,13 @@ export default function App() {
     const firstPoint = chartData[0];
     const lastPoint = chartData[chartData.length - 1];
     const initialVal = firstPoint.value;
-    const finalVal = activeVar.value !== undefined ? activeVar.value : lastPoint.value;
+    const finalVal = lastPoint.value;
     const nominalDiff = finalVal - initialVal;
-    const percentChange = initialVal !== 0 ? ((nominalDiff / initialVal) * 100) : 0;
+    const percentChange = initialVal !== 0 ? ((nominalDiff / Math.abs(initialVal)) * 100) : 0;
     const values = chartData.map(p => p.value);
     const minVal = Math.min(...values);
     const maxVal = Math.max(...values);
-    const percentValues = chartData.map(p => initialVal !== 0 ? ((p.value - initialVal) / initialVal) * 100 : 0);
+    const percentValues = chartData.map(p => initialVal !== 0 ? ((p.value - initialVal) / Math.abs(initialVal)) * 100 : 0);
     const minPercent = Math.min(...percentValues);
     const maxPercent = Math.max(...percentValues);
 
@@ -913,7 +917,7 @@ export default function App() {
     return chartData.map(p => ({
       ...p,
       nominalValue: p.value,
-      value: initial !== 0 ? Number((((p.value - initial) / initial) * 100).toFixed(2)) : 0
+      value: initial !== 0 ? Number((((p.value - initial) / Math.abs(initial)) * 100).toFixed(2)) : 0
     }));
   }, [chartData, chartYScale]);
 
@@ -1065,11 +1069,7 @@ export default function App() {
 
     if (sortBy === 'gainers' || sortBy === 'losers') {
       result = [...result].sort((a, b) => {
-        const getPct = (v: EconomicVariable) => {
-          if (!v.history || v.history.length < 2) return 0;
-          const prev = v.history[v.history.length - 2].value;
-          return prev !== 0 ? ((v.value - prev) / prev) * 100 : 0;
-        };
+        const getPct = (v: EconomicVariable) => getVariation(v).deltaPct;
         const deltaA = getPct(a);
         const deltaB = getPct(b);
         return sortBy === 'gainers' ? deltaB - deltaA : deltaA - deltaB;
@@ -1431,7 +1431,7 @@ export default function App() {
                     const renderSubItem = (variable: EconomicVariable, side: 'left' | 'right') => {
                       const hasHistory = variable.history && variable.history.length > 1;
                       const latestVal = variable.value;
-                      const prevPoint = hasHistory ? variable.history[variable.history.length - 2] : null;
+                      const prevPoint = hasHistory ? getPrevPoint(variable as any) : null;
                       const delta = prevPoint ? latestVal - prevPoint.value : 0;
                       const deltaPct = prevPoint && prevPoint.value !== 0 ? ((delta / prevPoint.value) * 100) : 0;
                       const isPositiveDelta = delta >= 0;
@@ -1512,7 +1512,7 @@ export default function App() {
                   {displayedVariables.map(variable => {
                     const hasHistory = variable.history && variable.history.length > 1;
                     const latestVal = variable.value;
-                    const prevPoint = hasHistory ? variable.history[variable.history.length - 2] : null;
+                    const prevPoint = hasHistory ? getPrevPoint(variable as any) : null;
                     const delta = prevPoint ? latestVal - prevPoint.value : 0;
                     const deltaPct = prevPoint && prevPoint.value !== 0 ? ((delta / prevPoint.value) * 100) : 0;
                     const isPositiveDelta = delta >= 0;
@@ -1622,7 +1622,7 @@ export default function App() {
                   {(() => {
                     const ptaxVar = variables.find(v => v.id === 'bcb_dolar_ptax_venda');
                     const hasHist = ptaxVar?.history && ptaxVar.history.length > 1;
-                    const prevP = hasHist ? ptaxVar!.history[ptaxVar!.history.length - 2] : null;
+                    const prevP = hasHist ? getPrevPoint(ptaxVar as any) : null;
                     const dVal = prevP && ptaxVar ? ptaxVar.value - prevP.value : (ptaxVar?.change || 0);
                     const dPct = prevP && prevP.value !== 0 ? ((dVal / prevP.value) * 100) : (ptaxVar?.changePercent || 0);
                     const isPos = dVal >= 0;
@@ -1681,7 +1681,7 @@ export default function App() {
                   {(() => {
                     const turVar = variables.find(v => v.id === 'bcb_dolar_turismo');
                     const hasHist = turVar?.history && turVar.history.length > 1;
-                    const prevP = hasHist ? turVar!.history[turVar!.history.length - 2] : null;
+                    const prevP = hasHist ? getPrevPoint(turVar as any) : null;
                     const dVal = prevP && turVar ? turVar.value - prevP.value : (turVar?.change || 0);
                     const dPct = prevP && prevP.value !== 0 ? ((dVal / prevP.value) * 100) : (turVar?.changePercent || 0);
                     const isPos = dVal >= 0;
@@ -1784,7 +1784,7 @@ export default function App() {
                   {/* DÓLAR BILLETE BNA */}
                   {bnaBillete && (() => {
                     const hasHist = bnaBillete.history && bnaBillete.history.length > 1;
-                    const prevP = hasHist ? bnaBillete.history[bnaBillete.history.length - 2] : null;
+                    const prevP = hasHist ? getPrevPoint(bnaBillete as any) : null;
                     const dVal = prevP ? bnaBillete.value - prevP.value : (bnaBillete.change || 0);
                     const dPct = prevP && prevP.value !== 0 ? ((dVal / prevP.value) * 100) : (bnaBillete.changePercent || 0);
                     const isPos = dVal >= 0;
@@ -1839,7 +1839,7 @@ export default function App() {
                   {/* DÓLAR DIVISA BNA */}
                   {bnaDivisa && (() => {
                     const hasHist = bnaDivisa.history && bnaDivisa.history.length > 1;
-                    const prevP = hasHist ? bnaDivisa.history[bnaDivisa.history.length - 2] : null;
+                    const prevP = hasHist ? getPrevPoint(bnaDivisa as any) : null;
                     const dVal = prevP ? bnaDivisa.value - prevP.value : (bnaDivisa.change || 0);
                     const dPct = prevP && prevP.value !== 0 ? ((dVal / prevP.value) * 100) : (bnaDivisa.changePercent || 0);
                     const isPos = dVal >= 0;
@@ -1909,7 +1909,7 @@ export default function App() {
                     const displayVal = targetVar ? formatVariableValue(targetVar) : item.defaultVal;
                     const hasHist = targetVar?.history && targetVar.history.length > 1;
                     const curV = targetVar ? targetVar.value : 0;
-                    const prevP = hasHist ? targetVar!.history[targetVar!.history.length - 2] : null;
+                    const prevP = hasHist ? getPrevPoint(targetVar as any) : null;
                     const dVal = prevP ? curV - prevP.value : (targetVar?.change || 0);
                     const dPct = prevP && prevP.value !== 0 ? ((dVal / prevP.value) * 100) : (targetVar?.changePercent || 0);
                     const isPos = dVal >= 0;

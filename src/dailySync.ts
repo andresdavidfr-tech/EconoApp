@@ -60,6 +60,30 @@ export function isBasisPointsUnit(unit?: string): boolean {
   return u.includes('pb') || u.includes('puntos básicos') || u.includes('puntos basicos');
 }
 
+const day10 = (d?: string) => String(d ?? '').slice(0, 10);
+
+/**
+ * Valor contra el cual se compara el valor actual. Si el último punto del historial es el valor actual
+ * (misma fecha o mismo valor) se usa el punto anterior; si el historial está atrasado, se usa su último punto.
+ */
+export function getPrevPoint(v: Pick<EconomicVariable, 'history' | 'value' | 'lastUpdated'>): HistoricalDataPoint | null {
+  const h = Array.isArray(v.history) ? v.history : [];
+  if (h.length === 0) return null;
+  const last = h[h.length - 1];
+  const isCurrent = day10(last.date) === day10(v.lastUpdated) || last.value === v.value;
+  if (isCurrent) return h.length >= 2 ? h[h.length - 2] : null;
+  return day10(last.date) < day10(v.lastUpdated) ? last : (h.length >= 2 ? h[h.length - 2] : null);
+}
+
+/** Variación absoluta y porcentual del valor actual contra el período anterior (sin dividir por cero). */
+export function getVariation(v: EconomicVariable): { delta: number; deltaPct: number; prev: number | null } {
+  const pp = getPrevPoint(v);
+  const prev = pp ? pp.value : (typeof v.prevPublishedValue === 'number' ? v.prevPublishedValue : null);
+  if (prev === null) return { delta: v.change ?? 0, deltaPct: v.changePercent ?? 0, prev: null };
+  const delta = v.value - prev;
+  return { delta, deltaPct: prev !== 0 ? (delta / Math.abs(prev)) * 100 : 0, prev };
+}
+
 /**
  * Ensures variables stay referenced to the official current date and maintain up-to-date timelines.
  */
@@ -107,14 +131,17 @@ export function syncVariablesToCurrentDate(variables: EconomicVariable[], target
         };
       }
 
-      // La fecha y la historia reflejan únicamente lo que las fuentes publicaron: no se inventan días intermedios
-      // ni se marca el dato como "de hoy" si ninguna fuente lo confirmó (eso lo hace el servidor al consultar).
+      // La historia refleja únicamente lo que las fuentes publicaron: no se inventan días intermedios.
+      // Si el valor tiene una fecha más nueva que el último punto, se agrega ese punto real.
       if (historyCopy.length === 0) {
         historyCopy.push({ date: lastUpdated, value: currentValue });
       } else {
         const lastIdx = historyCopy.length - 1;
-        if (String(historyCopy[lastIdx].date).slice(0, 10) === String(lastUpdated).slice(0, 10)) {
+        const lastDate = day10(historyCopy[lastIdx].date);
+        if (lastDate === day10(lastUpdated)) {
           historyCopy[lastIdx] = { ...historyCopy[lastIdx], value: currentValue };
+        } else if (lastDate < day10(lastUpdated)) {
+          historyCopy.push({ date: day10(lastUpdated), value: currentValue });
         }
       }
 
@@ -130,14 +157,8 @@ export function syncVariablesToCurrentDate(variables: EconomicVariable[], target
       const changeUnit: 'p.p.' | 'pb' | '%' = isRate ? 'p.p.' : isPb ? 'pb' : '%';
 
       if (trimmedHistory.length >= 2) {
-        const penult = trimmedHistory[trimmedHistory.length - 2].value;
-        if (penult !== currentValue || variable.prevPublishedValue === undefined) {
-          prevValue = penult;
-          change = Number((currentValue - prevValue).toFixed(2));
-        } else {
-          prevValue = variable.prevPublishedValue;
-          change = variable.change !== undefined ? variable.change : 0;
-        }
+        prevValue = trimmedHistory[trimmedHistory.length - 2].value;
+        change = Number((currentValue - prevValue).toFixed(2));
 
         if (isRate) {
           // Para tasas o inflación, el cambio se expresa en puntos porcentuales (p.p.)
@@ -146,7 +167,7 @@ export function syncVariablesToCurrentDate(variables: EconomicVariable[], target
           // Para riesgo país, el cambio se expresa en puntos básicos (pb)
           changePercent = change;
         } else {
-          changePercent = prevValue !== 0 ? Number(((change / prevValue) * 100).toFixed(2)) : 0;
+          changePercent = prevValue !== 0 ? Number(((change / Math.abs(prevValue)) * 100).toFixed(2)) : 0;
         }
       }
 
@@ -168,11 +189,21 @@ export function syncVariablesToCurrentDate(variables: EconomicVariable[], target
     } else {
       // Periodic variables (Mensual / Trimestral)
       const historyCopy = Array.isArray(variable.history) ? [...variable.history] : [];
-      if (historyCopy.length > 0) {
-        historyCopy[historyCopy.length - 1] = {
-          ...historyCopy[historyCopy.length - 1],
-          value: currentValue
-        };
+      if (historyCopy.length === 0) {
+        historyCopy.push({ date: day10(lastUpdated), value: currentValue });
+      } else {
+        const lastIdx = historyCopy.length - 1;
+        const lastDate = day10(historyCopy[lastIdx].date);
+        // Mismo período (mes, o <45 días para trimestrales/semestrales): se corrige el último punto.
+        // Período nuevo: se agrega, sin pisar el dato del período anterior.
+        const sameMonth = lastDate.slice(0, 7) === day10(lastUpdated).slice(0, 7);
+        const gap = daysBetween(lastDate, day10(lastUpdated));
+        const samePeriod = variable.frequency === 'Mensual' ? sameMonth : gap < 45;
+        if (samePeriod || gap <= 0) {
+          historyCopy[lastIdx] = { ...historyCopy[lastIdx], value: currentValue };
+        } else {
+          historyCopy.push({ date: day10(lastUpdated), value: currentValue });
+        }
       }
 
       // Calcular variación mensual mes a mes (t vs t-1) o trimestral
@@ -193,7 +224,7 @@ export function syncVariablesToCurrentDate(variables: EconomicVariable[], target
         } else if (isPb) {
           changePercent = change;
         } else {
-          changePercent = prevValue !== 0 ? Number(((change / prevValue) * 100).toFixed(2)) : 0;
+          changePercent = prevValue !== 0 ? Number(((change / Math.abs(prevValue)) * 100).toFixed(2)) : 0;
         }
       }
 

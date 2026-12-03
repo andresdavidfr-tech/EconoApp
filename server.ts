@@ -870,6 +870,7 @@ async function syncBCRAOfficialVariables() {
       const item = catalog.find(x => x.idVariable === id);
       const v = variablesStore.find(x => x.id === varId);
       if (!item || !v) return;
+      if (isOfficialFresh(varId)) return; // el dato directo del INDEC tiene prioridad (y su propia historia)
       const date = String(item.ultFechaInformada || "").slice(0, 10);
       const okDesc = kw.some(k => normText(item.descripcion || "").includes(k));
       if (!okDesc || !(item.ultValorInformado >= min && item.ultValorInformado <= max) || !date || date > getArgentinaTodayDate() || date < v.lastUpdated) {

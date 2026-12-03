@@ -31,8 +31,26 @@ const HISTORICAL_OFFICIAL_DOLLAR: Array<{ date: string; rate: number }> = [
 /**
  * Obtiene el tipo de cambio oficial para una fecha dada (interpola si es necesario)
  */
-export function getOfficialDollarRateForDate(dateStr: string, currentRate: number = DEFAULT_OFFICIAL_USD_RATE): number {
+export function getOfficialDollarRateForDate(
+  dateStr: string,
+  currentRate: number = DEFAULT_OFFICIAL_USD_RATE,
+  rateSeries?: HistoricalDataPoint[]
+): number {
   if (!dateStr) return currentRate;
+
+  // Serie real publicada (BCRA/BNA): se usa la última cotización conocida a esa fecha, sin interpolar,
+  // siempre que la serie cubra la fecha; si no, se recurre a los hitos de la tabla de referencia.
+  if (rateSeries && rateSeries.length > 1) {
+    const d = dateStr.slice(0, 10);
+    const first = String(rateSeries[0].date).slice(0, 10);
+    if (d >= first) {
+      let hit: HistoricalDataPoint | undefined;
+      for (const p of rateSeries) {
+        if (String(p.date).slice(0, 10) <= d && p.value > 0) hit = p; else if (String(p.date).slice(0, 10) > d) break;
+      }
+      if (hit) return hit.value;
+    }
+  }
   
   if (dateStr >= HISTORICAL_OFFICIAL_DOLLAR[HISTORICAL_OFFICIAL_DOLLAR.length - 1].date) {
     return currentRate;
@@ -138,12 +156,12 @@ export function convertVariableToUsd(
 export function deflateHistoricalSeriesToUsd(
   history: HistoricalDataPoint[],
   currentDollarRate: number = DEFAULT_OFFICIAL_USD_RATE,
-  isMillionUnit: boolean = false
+  rateSeries?: HistoricalDataPoint[]
 ): Array<HistoricalDataPoint & { rawNominalArs: number; usdRate: number }> {
   if (!history || history.length === 0) return [];
 
   return history.map(point => {
-    const rateOnDate = getOfficialDollarRateForDate(point.date, currentDollarRate);
+    const rateOnDate = getOfficialDollarRateForDate(point.date, currentDollarRate, rateSeries);
     const usdVal = Number((point.value / rateOnDate).toFixed(point.value < 100 ? 3 : 2));
     return {
       date: point.date,
