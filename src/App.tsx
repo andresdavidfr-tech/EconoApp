@@ -77,7 +77,7 @@ function EconoLogo({
   onSelectCountry: (c: CountryCode) => void;
 }) {
   return (
-    <div className="flex items-center gap-2.5 sm:gap-3 select-none min-w-0">
+    <div className="flex items-center gap-2.5 sm:gap-3 select-none shrink-0">
       <div
         onClick={onClick}
         className="flex items-center gap-2 sm:gap-2.5 cursor-pointer group min-w-0"
@@ -279,7 +279,7 @@ function getTopicHumanInfo(topicId: TopicId, country: CountryCode) {
     case 'cambiario_divisas':
       return {
         question: '¿A cuánto cotizan el dólar y las divisas oficiales?',
-        summary: 'Cotizaciones minoristas y mayoristas del Banco Nación (BNA), paridades bursátiles de BYMA y reservas internacionales del BCRA.'
+        summary: 'Cotizaciones minoristas y mayoristas del Banco Nación (BNA), dólar mayorista de referencia del BCRA y reservas internacionales.'
       };
     case 'tasas_ahorro':
       return {
@@ -289,7 +289,7 @@ function getTopicHumanInfo(topicId: TopicId, country: CountryCode) {
     case 'actividad_industria':
       return {
         question: '¿Cómo marchan la producción y la economía real?',
-        summary: 'Índice de producción industrial manufacturero (IPI INDEC), despachos de cemento para la construcción y fabricación automotriz.'
+        summary: 'Actividad económica (EMAE) del INDEC y recaudación tributaria nacional.'
       };
     case 'credito_salarios':
     default:
@@ -300,25 +300,18 @@ function getTopicHumanInfo(topicId: TopicId, country: CountryCode) {
   }
 }
 
-// Semantic Side-by-Side Variable Pairings (ej: Dólar Blue a la derecha del Dólar Oficial)
+// Semantic Side-by-Side Variable Pairings (ej: Dólar Mayorista a la derecha del Minorista BNA)
 export const SEMANTIC_PAIRS_AR: [string, string][] = [
-  ['bna_dolar_billete', 'dolar_blue'],                 // Dólar Oficial (izq) y Dólar Blue (der)
-  ['dolar_mep_byma', 'dolar_ccl_byma'],                 // Dólar MEP (izq) y Dólar CCL (der)
-  ['riesgo_pais_embi', 'reservas_brutas'],              // Riesgo País (izq) y Reservas BCRA (der)
-  ['bna_dolar_divisa', 'dolar_tarjeta'],                // Mayorista (izq) y Tarjeta (der)
+  ['bna_dolar_billete', 'bna_dolar_divisa'],            // Minorista BNA (izq) y Mayorista/Divisa (der)
+  ['dolar_tarjeta', 'reservas_brutas'],                 // Dólar Tarjeta (izq) y Reservas BCRA (der)
   ['ipc_inflacion_mensual', 'rem_inflacion_esperada'],   // IPC (izq) y REM (der)
   ['canasta_basica_total', 'canasta_basica_alimentaria'],// CBT y CBA
-  ['icc_cac_construccion', 'ipim_mayorista_indec'],     // Costo de Construcción y Mayorista
+  ['ipim_mayorista_indec', 'emae_actividad_indec'],     // Mayorista y EMAE
   ['tasa_plazo_fijo_bna', 'tasa_badlar'],               // Plazo Fijo BNA y Tasa BADLAR
   ['valor_uva', 'coeficiente_cer'],                     // UVA y CER
-  ['caucion_bursatil_byma', 'rendimiento_fci_money_market'], // Caución Bursátil y FCI
-  ['emae_actividad_indec', 'produccion_automotriz_adefa'],   // EMAE y ADEFA
-  ['demanda_electrica_cammesa', 'ventas_minoristas_came'],   // Electricidad y CAME
   ['tasa_desempleo_indec', 'tasa_pobreza_indec'],      // Desocupación y Pobreza (INDEC EPH)
   ['ripte_salario_estable', 'indice_icl'],              // RIPTE y Coeficiente ICL
-  ['creditos_hipotecarios_uva', 'stock_credito_privado'],// Créditos Hipotecarios UVA y Stock
-  ['recaudacion_tributaria_arca', 'escrituras_caba'],   // Recaudación ARCA y Escrituras
-  ['dolar_cripto', 'liquidacion_ciara_cec']             // Dólar Cripto y Liquidación CIARA
+  ['creditos_hipotecarios_uva', 'stock_credito_privado']// Créditos Hipotecarios UVA y Stock
 ];
 
 export const SEMANTIC_PAIRS_BR: [string, string][] = [
@@ -468,10 +461,6 @@ function ChartScaleControls({
 
 /** Indica si el valor se consultó recientemente a una fuente o es un valor de referencia. */
 function freshnessInfo(v: { id?: string; fetchedAt?: string; lastUpdated?: string }): { text: string; live: boolean } {
-  if (v.id === 'riesgo_pais_embi') {
-    const fecha = v.lastUpdated ? ` (${v.lastUpdated})` : '';
-    return { text: `Cierre diario oficial J.P. Morgan${fecha} · 1 vez por jornada`, live: Boolean(v.fetchedAt) };
-  }
   const t = v.fetchedAt ? Date.parse(v.fetchedAt) : NaN;
   if (Number.isFinite(t)) {
     const mins = Math.round((Date.now() - t) / 60000);
@@ -1096,13 +1085,13 @@ export default function App() {
     return result;
   }, [variables, selectedTopicFilter, userInterestTopicIds, frequencyFilter, sortBy, searchQuery]);
 
-  // Semantic & dynamic pairing (ej: Dólar Blue a la derecha del Dólar Oficial)
+  // Semantic & dynamic pairing (ej: Dólar Mayorista a la derecha del Minorista BNA)
   const pairedDashboardVariables = useMemo(() => {
     const pairsMap = selectedCountry === 'BR' ? SEMANTIC_PAIRS_BR : SEMANTIC_PAIRS_AR;
     const remaining = [...dashboardVariables];
     const pairs: { id: string; left: EconomicVariable; right?: EconomicVariable }[] = [];
 
-    // 1. Emparejar primero según correspondencias semánticas directas (Oficial ↔ Blue, MEP ↔ CCL, etc.)
+    // 1. Emparejar primero según correspondencias semánticas directas (Minorista ↔ Mayorista, UVA ↔ CER, etc.)
     for (const [leftId, rightId] of pairsMap) {
       const leftIdx = remaining.findIndex(v => v.id === leftId);
       const rightIdx = remaining.findIndex(v => v.id === rightId);
@@ -1448,7 +1437,7 @@ export default function App() {
             </div>
             {/* Grid de Recuadros Ultra-Optimizados: 3x3 (3 columnas x 3 filas) */}
             {isPairedView ? (
-              /* MODO PARES: 2 variables complementarias dentro de cada recuadro (ej: Blue a la derecha de Oficial) */
+              /* MODO PARES: 2 variables complementarias dentro de cada recuadro (ej: Mayorista a la derecha de Minorista) */
               displayedPairs.length > 0 ? (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 sm:gap-2.5">
                   {displayedPairs.map(pair => {
@@ -1922,12 +1911,12 @@ export default function App() {
                 {/* Grid Visual de Otras Cotizaciones Clave en Argentina (Estilo Meta Cards) */}
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3">
                   {[
-                    { id: 'riesgo_pais_embi', label: 'Riesgo País', defaultVal: '829 pb' },
-                    { id: 'dolar_mep_byma', label: 'Dólar MEP', defaultVal: '$1.568,80' },
-                    { id: 'dolar_ccl_byma', label: 'Dólar CCL', defaultVal: '$1.650,30' },
-                    { id: 'dolar_blue', label: 'Dólar Blue', defaultVal: '$1.565,00' },
-                    { id: 'dolar_tarjeta', label: 'Dólar Tarjeta', defaultVal: '$2.028,00' },
-                    { id: 'reservas_brutas', label: 'Reservas BCRA', defaultVal: 'US$ 50.482 M' }
+                    { id: 'dolar_tarjeta', label: 'Dólar Tarjeta', defaultVal: 's/d' },
+                    { id: 'reservas_brutas', label: 'Reservas BCRA', defaultVal: 's/d' },
+                    { id: 'valor_uva', label: 'UVA', defaultVal: 's/d' },
+                    { id: 'tasa_badlar', label: 'BADLAR', defaultVal: 's/d' },
+                    { id: 'ipc_inflacion_mensual', label: 'IPC mensual', defaultVal: 's/d' },
+                    { id: 'rem_inflacion_esperada', label: 'REM 12 meses', defaultVal: 's/d' }
                   ].map(item => {
                     const targetVar = variables.find(v => v.id === item.id);
                     const displayVal = targetVar ? formatVariableValue(targetVar) : item.defaultVal;
@@ -1943,7 +1932,7 @@ export default function App() {
                         key={item.id}
                         onClick={() => openVariableInspector(item.id)}
                         className={`group rounded-2xl border ${topicTint(targetVar?.topicId).card} ${
-                          item.id === 'riesgo_pais_embi' ? 'ring-1 ring-amber-300/40' : ''
+                          ''
                         } cursor-pointer shadow-2xs hover:shadow-xs p-3.5 flex flex-col justify-between transition-all`}
                       >
                         <div className="flex items-center justify-between gap-1 mb-2">
@@ -2697,71 +2686,6 @@ export default function App() {
                     </div>
                   </div>
                 </div>
-
-                {/* Cámaras Sectoriales y Bolsas */}
-                <div className="p-5 rounded-2xl bg-white border border-blue-200/80 shadow-xs space-y-3">
-                  <div className="flex items-center gap-2 border-b border-blue-100 pb-2.5">
-                    <span className="w-2.5 h-2.5 rounded-full bg-sky-600" />
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-900">Cámaras y Bolsas (AR)</h3>
-                  </div>
-
-                  <div className="space-y-2.5 text-xs">
-                    <div className="p-2.5 rounded-xl bg-sky-50/50 border border-sky-100">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <BankLogo bankId="ciara" bankName="CIARA-CEC" size="xs" />
-                          <strong className="text-slate-900">CIARA-CEC</strong>
-                        </div>
-                        <span className="text-[11px] text-sky-700">ciaracec.com.ar</span>
-                      </div>
-                      <p className="text-slate-600 mt-1">Liquidación efectiva de divisas del complejo cerealero y oleaginoso.</p>
-                    </div>
-
-                    <div className="p-2.5 rounded-xl bg-sky-50/50 border border-sky-100">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <BankLogo bankId="byma" bankName="BYMA" size="xs" />
-                          <strong className="text-slate-900">BYMA</strong>
-                        </div>
-                        <span className="text-[11px] text-sky-700">byma.com.ar</span>
-                      </div>
-                      <p className="text-slate-600 mt-1">Cotizaciones implícitas Dólar MEP, CCL y tasas de caución bursátil.</p>
-                    </div>
-
-                    <div className="p-2.5 rounded-xl bg-sky-50/50 border border-sky-100">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <BankLogo bankId="adefa" bankName="ADEFA" size="xs" />
-                          <strong className="text-slate-900">ADEFA</strong>
-                        </div>
-                        <span className="text-[11px] text-sky-700">adefa.org.ar</span>
-                      </div>
-                      <p className="text-slate-600 mt-1">Producción, ventas mayoristas y exportaciones automotrices.</p>
-                    </div>
-
-                    <div className="p-2.5 rounded-xl bg-sky-50/50 border border-sky-100">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <BankLogo bankId="came" bankName="CAME" size="xs" />
-                          <strong className="text-slate-900">CAME</strong>
-                        </div>
-                        <span className="text-[11px] text-sky-700">redcame.org.ar</span>
-                      </div>
-                      <p className="text-slate-600 mt-1">Ventas minoristas pyme en el territorio nacional.</p>
-                    </div>
-
-                    <div className="p-2.5 rounded-xl bg-sky-50/50 border border-sky-100">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <BankLogo bankId="cac" bankName="CAC" size="xs" />
-                          <strong className="text-slate-900">CAC</strong>
-                        </div>
-                        <span className="text-[11px] text-sky-700">camarco.org.ar</span>
-                      </div>
-                      <p className="text-slate-600 mt-1">Costo de construcción por m² (materiales y mano de obra).</p>
-                    </div>
-                  </div>
-                </div>
               </div>
             )}
           </div>
@@ -3000,11 +2924,9 @@ export default function App() {
                 <span>·</span>
                 <span className="text-slate-800 font-semibold">INDEC</span>
                 <span>·</span>
-                <span className="text-slate-800 font-semibold">CIARA-CEC</span>
+                <span className="text-slate-800 font-semibold">MECON</span>
                 <span>·</span>
-                <span className="text-slate-800 font-semibold">ADEFA</span>
-                <span>·</span>
-                <span className="text-slate-800 font-semibold">BYMA</span>
+                <span className="text-slate-800 font-semibold">ARCA</span>
               </>
             )}
           </div>

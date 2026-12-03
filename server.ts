@@ -5,7 +5,8 @@ import { ARGENTINA_ECONOMIC_VARIABLES, ECONOMIC_TOPICS } from "./src/data";
 import { BRAZIL_ECONOMIC_VARIABLES, BRAZIL_ECONOMIC_TOPICS } from "./src/brazilData";
 import { syncVariablesToCurrentDate, getArgentinaTodayDate } from "./src/dailySync";
 import { EconomicVariable } from "./src/types";
-import { fetchBna, fetchIpcIndec, fetchPlazosFijosBcra, fetchSgs } from "./src/liveSources";
+import { fetchBna, fetchIpcIndec, fetchPlazosFijosBcra, fetchSgs, fetchSeries, fetchRipte, fetchPeriodic, getSeriesText, toPct, emaeInteranual, monthlyPctFromIndex, type PeriodicValue } from "./src/liveSources";
+import { isRateOrPercentageUnit } from "./src/dailySync";
 import { computeBankRates, computeBrazilBankRates, updateActiveBankRate } from "./src/fixedTermData";
 import { getDailyNewsBriefing, DailyBriefing } from "./src/dailyNews";
 import { runTripleCheckValidation, TripleCheckReport } from "./src/newsValidation";
@@ -78,343 +79,6 @@ function applyVariableRateUpdate(
   }
 }
 
-/**
- * Relevamiento en tiempo real de tipos de cambio de Argentina mediante API pública (DolarApi)
- */
-async function syncExternalDollarRates() {
-  try {
-    const res = await fetch("https://dolarapi.com/v1/dolares", { signal: AbortSignal.timeout(8000) });
-    if (res.ok) {
-      const data = (await res.json()) as Array<{
-        moneda: string;
-        casa: string;
-        nombre: string;
-        compra: number;
-        venta: number;
-        fechaActualizacion: string;
-      }>;
-      const today = getArgentinaTodayDate();
-      if (Array.isArray(data)) {
-        for (const item of data) {
-          if (item.casa === "oficial") {
-            if (isOfficialFresh("bna_dolar_billete")) continue;
-            const v = variablesStore.find(x => x.id === "bna_dolar_billete");
-            if (v && item.venta) {
-              applyVariableRateUpdate(
-                v,
-                item.venta,
-                item.compra,
-                arDateOf(item.fechaActualizacion, today),
-                `Cotización oficial de venta del dólar minorista en ventanilla publicada por BNA. Compra: $${item.compra.toLocaleString('es-AR', { minimumFractionDigits: 2 })} | Venta: $${item.venta.toLocaleString('es-AR', { minimumFractionDigits: 2 })}.`
-              );
-            }
-          } else if (item.casa === "blue") {
-            const v = variablesStore.find(x => x.id === "dolar_blue");
-            if (v && item.venta) {
-              applyVariableRateUpdate(
-                v,
-                item.venta,
-                item.compra,
-                arDateOf(item.fechaActualizacion, today),
-                `Cotización informal del dólar billete en el mercado libre de cambios. Compra: $${item.compra.toLocaleString('es-AR', { minimumFractionDigits: 2 })} | Venta: $${item.venta.toLocaleString('es-AR', { minimumFractionDigits: 2 })}.`
-              );
-            }
-          } else if (item.casa === "bolsa") {
-            const v = variablesStore.find(x => x.id === "dolar_mep_byma");
-            if (v && item.venta) {
-              applyVariableRateUpdate(
-                v,
-                item.venta,
-                item.compra,
-                arDateOf(item.fechaActualizacion, today),
-                `Tipo de cambio implícito en la liquidación de bonos soberanos (AL30/GD30) en BYMA. Compra: $${item.compra.toLocaleString('es-AR', { minimumFractionDigits: 2 })} | Venta: $${item.venta.toLocaleString('es-AR', { minimumFractionDigits: 2 })}.`
-              );
-            }
-          } else if (item.casa === "contadoconliqui") {
-            const v = variablesStore.find(x => x.id === "dolar_ccl_byma");
-            if (v && item.venta) {
-              applyVariableRateUpdate(
-                v,
-                item.venta,
-                item.compra,
-                arDateOf(item.fechaActualizacion, today),
-                `Cotización implícita para transferencias al exterior mediante bonos o CEDEARs registrada en BYMA. Compra: $${item.compra.toLocaleString('es-AR', { minimumFractionDigits: 2 })} | Venta: $${item.venta.toLocaleString('es-AR', { minimumFractionDigits: 2 })}.`
-              );
-            }
-          } else if (item.casa === "mayorista") {
-            if (isOfficialFresh("bna_dolar_divisa")) continue;
-            const v = variablesStore.find(x => x.id === "bna_dolar_divisa");
-            if (v && item.venta) {
-              applyVariableRateUpdate(
-                v,
-                item.venta,
-                item.compra,
-                arDateOf(item.fechaActualizacion, today),
-                `Cotización oficial del dólar modalidad divisa o comercio exterior (BCRA Com. A 3500). Compra: $${item.compra.toLocaleString('es-AR', { minimumFractionDigits: 2 })} | Venta: $${item.venta.toLocaleString('es-AR', { minimumFractionDigits: 2 })}.`
-              );
-            }
-          } else if (item.casa === "tarjeta") {
-            const v = variablesStore.find(x => x.id === "dolar_tarjeta");
-            if (v && item.venta) {
-              applyVariableRateUpdate(
-                v,
-                item.venta,
-                item.compra,
-                arDateOf(item.fechaActualizacion, today),
-                `Tipo de cambio para consumos en moneda extranjera con tarjeta en el exterior, incluyendo percepciones tributarias. Compra: $${item.compra.toLocaleString('es-AR', { minimumFractionDigits: 2 })} | Venta: $${item.venta.toLocaleString('es-AR', { minimumFractionDigits: 2 })}.`
-              );
-            }
-          } else if (item.casa === "cripto") {
-            const v = variablesStore.find(x => x.id === "dolar_cripto");
-            if (v && item.venta) {
-              applyVariableRateUpdate(
-                v,
-                item.venta,
-                item.compra,
-                arDateOf(item.fechaActualizacion, today),
-                `Cotización en tiempo real de paridad ARS/USDT en plataformas de activos virtuales. Compra: $${item.compra.toLocaleString('es-AR', { minimumFractionDigits: 2 })} | Venta: $${item.venta.toLocaleString('es-AR', { minimumFractionDigits: 2 })}.`
-              );
-            }
-          }
-        }
-
-        recomputeTarjeta();
-
-        console.log("[Auto-Sync] Cotizaciones del dólar actualizadas en tiempo real con DolarApi al día", today);
-      }
-    }
-  } catch (err) {
-    console.warn("[Auto-Sync] No se pudo obtener cotizaciones online de DolarApi, utilizando valores calibrados de contingencia:", err);
-  }
-}
-
-interface BloombergRiesgoInfo {
-  headline?: string;
-  articleUrl?: string;
-  articleDate?: string;
-  spotValue?: number;
-  spotDate?: string;
-}
-
-/**
- * Consulta Bloomberg Línea Argentina (https://www.bloomberglinea.com/latinoamerica/argentina/)
- * para extraer el contexto más reciente de Riesgo País y cualquier cotización puntual publicada.
- */
-async function fetchBloombergLineaRiesgo(): Promise<BloombergRiesgoInfo> {
-  const headers = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-    "Accept": "application/json, text/html"
-  };
-
-  let elements: Array<any> = [];
-  try {
-    const query = encodeURIComponent(JSON.stringify({
-      "arc-site": "bloomberglinea",
-      feedOffset: 0,
-      feedSize: 25,
-      includeSections: "/latinoamerica/argentina"
-    }));
-    const res = await fetch(
-      `https://www.bloomberglinea.com/pf/api/v3/content/fetch/story-feed-sections?query=${query}`,
-      { headers, signal: AbortSignal.timeout(8000) }
-    );
-    if (res.ok) {
-      const json = await res.json();
-      if (Array.isArray(json?.content_elements)) {
-        elements = json.content_elements;
-      }
-    }
-  } catch {}
-
-  // Respaldo: parsear el HTML público de https://www.bloomberglinea.com/latinoamerica/argentina/
-  if (elements.length === 0) {
-    try {
-      const htmlRes = await fetch("https://www.bloomberglinea.com/latinoamerica/argentina/", {
-        headers,
-        signal: AbortSignal.timeout(8000)
-      });
-      if (htmlRes.ok) {
-        const html = await htmlRes.text();
-        const cacheMatch = html.match(/Fusion\.contentCache=(\{.*?\});Fusion\.layout/);
-        if (cacheMatch) {
-          const cache = JSON.parse(cacheMatch[1]);
-          const feedObj = cache["story-feed-sections"] || {};
-          const firstKey = Object.keys(feedObj)[0];
-          if (firstKey && Array.isArray(feedObj[firstKey]?.data?.content_elements)) {
-            elements = feedObj[firstKey].data.content_elements;
-          }
-        }
-      }
-    } catch {}
-  }
-
-  const info: BloombergRiesgoInfo = {};
-  const sortedElements = [...elements].sort((a, b) => {
-    const aHead = `${a?.headlines?.basic || ""} ${a?.subheadlines?.basic || ""}`;
-    const bHead = `${b?.headlines?.basic || ""} ${b?.subheadlines?.basic || ""}`;
-    const aMatch = /riesgo\s+pa[ií]s|embi/i.test(aHead) ? 1 : 0;
-    const bMatch = /riesgo\s+pa[ií]s|embi/i.test(bHead) ? 1 : 0;
-    return bMatch - aMatch;
-  });
-
-  for (const el of sortedElements) {
-    const headline: string = el?.headlines?.basic || "";
-    const subheadline: string = el?.subheadlines?.basic || "";
-    const canonicalUrl: string = el?.canonical_url || "";
-    const displayDate: string = (el?.display_date || "").slice(0, 10);
-    const bodyText = Array.isArray(el?.content_elements)
-      ? el.content_elements
-          .filter((c: any) => c?.type === "text" && typeof c?.content === "string")
-          .map((c: any) => c.content.replace(/<[^>]+>/g, " "))
-          .join(" ")
-      : "";
-
-    const combined = `${headline} ${subheadline} ${bodyText}`;
-    if (!/riesgo\s+pa[ií]s|embi/i.test(combined)) continue;
-
-    if (!info.headline && headline) {
-      info.headline = headline;
-      info.articleUrl = canonicalUrl ? `https://www.bloomberglinea.com${canonicalUrl}` : "https://www.bloomberglinea.com/latinoamerica/argentina/";
-      info.articleDate = displayDate || undefined;
-    }
-
-    // Buscar menciones explícitas de cierre diario consolidado (evitando rangos como "entre 700 y 900")
-    const spotPatterns = [
-      /riesgo\s+pa[ií]s[^.]{0,120}?(?:cerr[oó]|se\s+ubic[oó]\s+al\s+cierre|finaliz[oó]|consolid[oó])\s+en\s+(\d{3,4})\s*(?:puntos|pb|unidades)/i,
-      /cierre[^.]{0,80}?riesgo\s+pa[ií]s[^.]{0,80}?(\d{3,4})\s*(?:puntos|pb|unidades)/i
-    ];
-    for (const pat of spotPatterns) {
-      const m = combined.match(pat);
-      if (m) {
-        const val = parseInt(m[1], 10);
-        if (val >= 250 && val <= 4000) {
-          info.spotValue = val;
-          info.spotDate = displayDate || undefined;
-          break;
-        }
-      }
-    }
-    if (info.spotValue && info.headline) break;
-  }
-
-  return info;
-}
-
-interface UnifiedRiesgoResult {
-  valor: number;
-  prevValor: number;
-  change: number;
-  fecha: string;
-  source: string;
-  sourceUrl: string;
-  bloombergHeadline?: string;
-  bloombergUrl?: string;
-  history: Array<{ date: string; value: number }>;
-}
-
-let riesgoCache: { data: UnifiedRiesgoResult; timestamp: number; dateKey: string } | null = null;
-const RIESGO_CACHE_TTL_MS = 4 * 60 * 60 * 1000; // Actualización consolidada de cierre diario (máx. cada 4h / cambio de jornada)
-
-async function fetchLiveRiesgoPaisData(): Promise<UnifiedRiesgoResult | null> {
-  const now = Date.now();
-  const todayKey = getArgentinaTodayDate();
-  if (riesgoCache && riesgoCache.dateKey === todayKey && now - riesgoCache.timestamp < RIESGO_CACHE_TTL_MS) {
-    return riesgoCache.data;
-  }
-
-  // Fuentes de cierre oficial diario consolidado de J.P. Morgan (una vez por jornada)
-  const [bloombergRes, seriesRes] = await Promise.allSettled([
-    fetchBloombergLineaRiesgo(),
-    fetch("https://api.argentinadatos.com/v1/finanzas/indices/riesgo-pais", {
-      headers: { "User-Agent": "Mozilla/5.0" },
-      signal: AbortSignal.timeout(7000)
-    })
-  ]);
-
-  const bloomberg: BloombergRiesgoInfo =
-    bloombergRes.status === "fulfilled" ? bloombergRes.value : {};
-
-  let history: Array<{ date: string; value: number }> = [];
-  if (seriesRes.status === "fulfilled" && seriesRes.value.ok) {
-    try {
-      const raw = (await seriesRes.value.json()) as Array<{ fecha: string; valor: number }>;
-      if (Array.isArray(raw)) {
-        history = raw
-          .filter(pt => pt?.fecha && typeof pt?.valor === "number" && pt.valor > 0)
-          .slice(-180)
-          .map(pt => ({ date: pt.fecha, value: Math.round(pt.valor) }));
-      }
-    } catch {}
-  }
-
-  // Si Bloomberg Línea reporta un cierre diario posterior al último punto de la serie consolidada, incorporarlo
-  if (bloomberg.spotValue && bloomberg.spotDate) {
-    const lastSeriesDate = history.length > 0 ? history[history.length - 1].date : "";
-    const lastVal = history.length > 0 ? history[history.length - 1].value : undefined;
-    const spotPlausible =
-      bloomberg.spotValue >= 100 && bloomberg.spotValue <= 5000 &&
-      bloomberg.spotDate <= todayKey &&
-      (lastVal === undefined || Math.abs(bloomberg.spotValue / lastVal - 1) <= 0.25);
-    if (spotPlausible && (!lastSeriesDate || bloomberg.spotDate > lastSeriesDate)) {
-      history.push({ date: bloomberg.spotDate, value: bloomberg.spotValue });
-    }
-  }
-
-  if (history.length === 0) return null;
-
-  const latest = history[history.length - 1];
-  const prev = history.length >= 2 ? history[history.length - 2] : latest;
-  const change = latest.value - prev.value;
-
-  const result: UnifiedRiesgoResult = {
-    valor: latest.value,
-    prevValor: prev.value,
-    change,
-    fecha: latest.date,
-    source: "Bloomberg Línea / JP Morgan (Cierre diario)",
-    sourceUrl: "https://www.bloomberglinea.com/latinoamerica/argentina/",
-    bloombergHeadline: bloomberg.headline,
-    bloombergUrl: bloomberg.articleUrl || "https://www.bloomberglinea.com/latinoamerica/argentina/",
-    history
-  };
-
-  riesgoCache = { data: result, timestamp: now, dateKey: todayKey };
-  return result;
-}
-
-/**
- * Relevamiento diario al cierre del Riesgo País (EMBI+ Argentina J.P. Morgan) vía Bloomberg Línea Argentina
- */
-async function syncExternalRiesgoPais() {
-  try {
-    const live = await fetchLiveRiesgoPaisData();
-    const v = variablesStore.find(x => x.id === "riesgo_pais_embi");
-    if (v && live) {
-      v.value = live.valor;
-      v.live = true;
-      v.fetchedAt = new Date().toISOString();
-      v.lastUpdated = live.fecha;
-      v.prevPublishedValue = live.prevValor;
-      v.change = live.change;
-      v.changePercent = live.change;
-      v.changeUnit = "pb";
-      v.source = live.source;
-      v.sourceUrl = live.sourceUrl;
-      v.comparisonLabel = "vs. cierre anterior JP Morgan";
-      const bloombergNote = live.bloombergHeadline
-        ? ` Cobertura Bloomberg Línea: "${live.bloombergHeadline}".`
-        : "";
-      v.description = `Valor oficial diario publicado una vez por jornada al cierre por J.P. Morgan (EMBI+ Argentina), seguido vía Bloomberg Línea Argentina (${live.valor} pb al cierre del ${live.fecha}).${bloombergNote}`;
-      if (live.history.length > 0) {
-        v.history = live.history;
-      }
-      console.log(`[Auto-Sync] Riesgo País (cierre diario J.P. Morgan / Bloomberg Línea): ${live.valor} pb (${live.change >= 0 ? "+" : ""}${live.change} pb) al ${live.fecha}`);
-    }
-  } catch (err) {
-    console.warn("[Auto-Sync] No se pudo obtener cierre de Riesgo País en línea, manteniendo último cierre calibrado:", err);
-  }
-}
-
 const BANK_NAME_TO_ID: Record<string, string> = {
   "BANCO DE LA NACION ARGENTINA": "banco_nacion",
   "BANCO DE GALICIA Y BUENOS AIRES S.A.": "banco_galicia",
@@ -447,6 +111,8 @@ function recomputeTarjeta() {
   tarjetaVar.change = Number((expectedVenta - expectedPrev).toFixed(2));
   tarjetaVar.changePercent = bnaVar.changePercent;
   tarjetaVar.lastUpdated = bnaVar.lastUpdated;
+  tarjetaVar.live = bnaVar.live;
+  tarjetaVar.fetchedAt = bnaVar.fetchedAt;
   tarjetaVar.comparisonLabel = bnaVar.comparisonLabel;
   tarjetaVar.description = `Tipo de cambio para consumos en moneda extranjera con tarjeta en el exterior (alícuota 30% sobre minorista BNA: $${bnaVar.value.toFixed(2)} × 1,30 = $${expectedVenta.toFixed(2)}).`;
 }
@@ -480,60 +146,7 @@ async function syncExternalInflation() {
       return;
     }
   } catch (err) {
-    console.warn("[Sync INDEC] IPC directo no disponible, se usa ArgentinaDatos como respaldo:", (err as Error).message);
-  }
-  if (isOfficialFresh("ipc_inflacion_mensual")) return;
-  try {
-    const res = await fetch("https://api.argentinadatos.com/v1/finanzas/indices/inflacion", { signal: AbortSignal.timeout(8000) });
-    if (res.ok) {
-      const data = (await res.json()) as Array<{ fecha: string; valor: number }>;
-      if (Array.isArray(data) && data.length > 0) {
-        const latest = data[data.length - 1];
-        const v = variablesStore.find(x => x.id === "ipc_inflacion_mensual");
-        if (v && latest.valor) {
-          v.value = latest.valor;
-          v.live = true;
-          v.fetchedAt = new Date().toISOString();
-          const today = getArgentinaTodayDate();
-          v.lastUpdated = latest.fecha && latest.fecha <= today ? latest.fecha : today;
-
-          if (data.length >= 2) {
-            const prev = data[data.length - 2];
-            v.prevPublishedValue = prev.valor;
-            v.change = Number((latest.valor - prev.valor).toFixed(2));
-            v.changePercent = v.change;
-            v.changeUnit = 'p.p.';
-          }
-
-          // Obtener inflación interanual
-          let interanualStr = "s/d";
-          try {
-            const resIa = await fetch("https://api.argentinadatos.com/v1/finanzas/indices/inflacionInteranual", { signal: AbortSignal.timeout(8000) });
-            if (resIa.ok) {
-              const dataIa = await resIa.json();
-              if (Array.isArray(dataIa) && dataIa.length > 0) {
-                const latestIa = dataIa[dataIa.length - 1];
-                interanualStr = `${latestIa.valor.toLocaleString('es-AR')}%`;
-              }
-            }
-          } catch {}
-
-          v.description = `Variación mensual del IPC nacional publicada oficialmente por el INDEC (${latest.valor.toLocaleString('es-AR')}% mensual, interanual: ${interanualStr}).`;
-
-          // Historial de los últimos 24 meses
-          const historySlice = data.slice(-24).map(item => ({
-            date: item.fecha,
-            value: item.valor
-          }));
-          if (historySlice.length > 0) {
-            v.history = historySlice;
-          }
-          console.log(`[Auto-Sync] Inflación IPC INDEC actualizada: ${latest.valor}% mensual (interanual ${interanualStr}) al día ${today}`);
-        }
-      }
-    }
-  } catch (err) {
-    console.warn("[Auto-Sync] No se pudo obtener inflación de api.argentinadatos.com:", err);
+    console.warn("[Sync INDEC] IPC directo no disponible, se conserva el último valor oficial:", (err as Error).message);
   }
 }
 
@@ -567,53 +180,7 @@ async function syncExternalPlazoFijoRates() {
     }
     console.warn("[Sync BCRA Transparencia] pocas entidades reconocidas, se usa respaldo");
   } catch (err) {
-    console.warn("[Sync BCRA Transparencia] no disponible, se usa ArgentinaDatos como respaldo:", (err as Error).message);
-  }
-  if (isOfficialFresh("tasa_plazo_fijo_bna")) return;
-  try {
-    const res = await fetch("https://api.argentinadatos.com/v1/finanzas/tasas/plazoFijo", { signal: AbortSignal.timeout(8000) });
-    if (res.ok) {
-      const data = (await res.json()) as Array<{
-        entidad: string;
-        tnaClientes: number;
-        tnaNoClientes: number;
-      }>;
-      if (Array.isArray(data) && data.length > 0) {
-        const today = getArgentinaTodayDate();
-
-        // La API entrega la TNA como fracción (0,24); si viniera ya en porcentaje no se vuelve a multiplicar
-        const toTna = (x: number) => (typeof x === "number" && x > 0 ? Number((x <= 1.5 ? x * 100 : x).toFixed(2)) : 0);
-        for (const item of data) {
-          if (!item?.entidad) continue;
-          const tnaVal = toTna(item.tnaClientes) || toTna(item.tnaNoClientes);
-          if (tnaVal >= 1 && tnaVal <= 300) {
-            // Actualizar tabla comparativa de bancos
-            const bankId = BANK_NAME_TO_ID[item.entidad.toUpperCase().trim()];
-            if (bankId) {
-              updateActiveBankRate(bankId, tnaVal, today);
-            }
-
-            // Si es el Banco Nación (BNA), actualizar la variable oficial en el dashboard
-            if (bankId === "banco_nacion") {
-              const bnaVar = variablesStore.find(x => x.id === "tasa_plazo_fijo_bna");
-              if (bnaVar) {
-                const tem = (tnaVal * 30) / 365;
-                applyVariableRateUpdate(
-                  bnaVar,
-                  tnaVal,
-                  tnaVal,
-                  today,
-                  `Tasa Nominal Anual (TNA) oficial ofrecida por el Banco de la Nación Argentina para colocaciones electrónicas a 30 días de personas humanas en BNA+ y Home Banking (${tnaVal.toFixed(2)}% TNA | ${tem.toFixed(2)}% mensual).`
-                );
-              }
-            }
-          }
-        }
-        console.log(`[Auto-Sync] Tasas oficiales de Plazos Fijos actualizadas en tiempo real según tabla del BCRA al día ${today}`);
-      }
-    }
-  } catch (err) {
-    console.warn("[Auto-Sync] No se pudo obtener tasas de plazo fijo online, usando tasas BCRA de contingencia:", err);
+    console.warn("[Sync BCRA Transparencia] no disponible, se conserva el último valor oficial:", (err as Error).message);
   }
 }
 
@@ -661,16 +228,17 @@ async function fetchBcraOfficialCatalog(): Promise<BcraCatalogItem[]> {
   return results;
 }
 
-async function fetchBcraOfficialSeries(idVariable: number): Promise<BcraSeriesDetail[]> {
+async function fetchBcraOfficialSeries(idVariable: number, days = 200): Promise<BcraSeriesDetail[]> {
   const now = Date.now();
-  const cached = bcraSeriesCache.get(idVariable);
+  const cacheKey = idVariable * 10000 + days;
+  const cached = bcraSeriesCache.get(cacheKey);
   if (cached && now - cached.timestamp < BCRA_CACHE_TTL_MS) {
     return cached.data;
   }
   const headers = { "User-Agent": "Mozilla/5.0 (compatible; EconoApp/1.0; +https://www.bcra.gob.ar)", "Accept": "application/json" };
   const base = `https://api.bcra.gob.ar/estadisticas/v4.0/Monetarias/${idVariable}`;
   const today = getArgentinaTodayDate();
-  const from = new Date(Date.parse(today) - 200 * 86400000).toISOString().slice(0, 10);
+  const from = new Date(Date.parse(today) - days * 86400000).toISOString().slice(0, 10);
   // Ventana explícita (evita depender del tope por defecto); si la API la rechaza, se reintenta sin parámetros
   let res = await fetch(`${base}?desde=${from}&hasta=${today}&limit=1000`, { headers, signal: AbortSignal.timeout(9000) });
   if (res.status === 400 || res.status === 422) {
@@ -679,7 +247,7 @@ async function fetchBcraOfficialSeries(idVariable: number): Promise<BcraSeriesDe
   if (!res.ok) throw new Error(`BCRA series error id ${idVariable}: HTTP ${res.status}`);
   const json = await res.json();
   const detalle: BcraSeriesDetail[] = json?.results?.[0]?.detalle || json?.results || [];
-  bcraSeriesCache.set(idVariable, { data: detalle, timestamp: now });
+  bcraSeriesCache.set(cacheKey, { data: detalle, timestamp: now });
   return detalle;
 }
 
@@ -837,16 +405,101 @@ async function syncBrazilBcb() {
   }));
 }
 
+/**
+ * Variables periódicas de organismos oficiales (INDEC, MECON, Sec. de Trabajo) vía la API de Series de Tiempo de datos.gob.ar.
+ * Cada serie se valida (rango plausible, fecha no futura); si falla, la variable conserva su último valor de referencia.
+ */
+function applyPeriodicUpdate(varId: string, pv: { value: number; date: string; history: { date: string; value: number }[] }, meta: { source: string; sourceUrl: string; description: (v: EconomicVariable) => string }) {
+  const v = variablesStore.find(x => x.id === varId);
+  if (!v) return;
+  const today = getArgentinaTodayDate();
+  if (pv.date > today) { console.warn(`[Sync oficial] ${varId}: fecha futura ${pv.date}, descartado`); return; }
+  if (v.live && v.lastUpdated > pv.date) return; // no se retrocede a un dato más viejo
+  const hist = pv.history.slice(-36);
+  v.value = pv.value;
+  v.live = true;
+  v.fetchedAt = new Date().toISOString();
+  v.lastUpdated = pv.date;
+  v.history = hist;
+  v.source = meta.source;
+  v.sourceUrl = meta.sourceUrl;
+  const prev = hist.length >= 2 ? hist[hist.length - 2].value : undefined;
+  if (prev !== undefined) {
+    v.prevPublishedValue = prev;
+    v.change = Number((pv.value - prev).toFixed(2));
+    const rate = isRateOrPercentageUnit(v.unit);
+    v.changePercent = rate ? v.change : (prev !== 0 ? Number(((v.change / Math.abs(prev)) * 100).toFixed(2)) : 0);
+    v.changeUnit = rate ? "p.p." : "%";
+  }
+  v.description = meta.description(v);
+  officialFreshAt[varId] = Date.now();
+}
+
+async function syncIndecSeries() {
+  const INDEC = "INDEC";
+  const jobs: Array<[string, () => Promise<void>]> = [
+    ["emae_actividad_indec", async () => {
+      const e = emaeInteranual(await fetchSeries("143.3_NO_PR_2004_A_21", 37));
+      if (!e) throw new Error("EMAE sin dato consistente");
+      applyPeriodicUpdate("emae_actividad_indec", e as any, { source: INDEC, sourceUrl: "https://www.indec.gob.ar/indec/web/Nivel4-Tema-3-9-48",
+        description: v => `Variación interanual del Estimador Mensual de Actividad Económica (EMAE) del INDEC, calculada sobre la serie original (${fmtNum(v.value)}% i.a.).` });
+    }],
+    ["ripte_salario_estable", async () => {
+      const [r] = await fetchRipte();
+      applyPeriodicUpdate("ripte_salario_estable", r as any, { source: "MECON / Sec. Trabajo", sourceUrl: "https://www.argentina.gob.ar/trabajo/seguridadsocial/ripte",
+        description: v => `Remuneración Imponible Promedio de los Trabajadores Estables (RIPTE) publicada por la Secretaría de Trabajo ($${fmtNum(v.value)}).` });
+    }],
+    ["ipim_mayorista_indec", async () => {
+      const m = monthlyPctFromIndex(await fetchSeries("448.1_NIVEL_GENERAL_0_0_13_46", 40));
+      if (!m) throw new Error("IPIM sin dato consistente");
+      applyPeriodicUpdate("ipim_mayorista_indec", m, { source: INDEC, sourceUrl: "https://www.indec.gob.ar/indec/web/Nivel4-Tema-3-5-32",
+        description: v => `Variación mensual del Índice de Precios Internos al por Mayor (IPIM), nivel general, calculada sobre el índice oficial del INDEC (${fmtNum(v.value)}% mensual).` });
+    }],
+    ["tasa_desempleo_indec", async () => {
+      const pv = await fetchPeriodic({ query: "tasa de desocupacion total aglomerados eph", freq: "P3M", last: 20, min: 0.5, max: 40, transform: toPct,
+        accept: t => t.includes("desocupacion") && !/(gba|aip|jovenes|varones|mujeres|region|aglomerado [a-z]{4})/.test(t) });
+      applyPeriodicUpdate("tasa_desempleo_indec", pv, { source: INDEC, sourceUrl: "https://www.indec.gob.ar/indec/web/Nivel4-Tema-4-31-58",
+        description: v => `Tasa de desocupación de la EPH continua del INDEC (${fmtNum(v.value)}% de la población económicamente activa).` });
+    }],
+    ["tasa_pobreza_indec", async () => {
+      const pv = await fetchPeriodic({ query: "incidencia de la pobreza personas", freq: "P6M", last: 12, min: 1, max: 100, transform: toPct,
+        accept: t => t.includes("pobreza") && t.includes("personas") && !/(indigencia|hogares)/.test(t) });
+      applyPeriodicUpdate("tasa_pobreza_indec", pv, { source: INDEC, sourceUrl: "https://www.indec.gob.ar/indec/web/Nivel4-Tema-4-46-152",
+        description: v => `Incidencia de la pobreza en personas (EPH, INDEC): ${fmtNum(v.value)}% de la población de los aglomerados urbanos relevados.` });
+    }],
+    ["recaudacion_tributaria_arca", async () => {
+      const pv = await fetchPeriodic({ query: "recursos tributarios totales", freq: "P1M", last: 25, min: 1e5, max: 1e9,
+        accept: t => t.includes("total") && (t.includes("tributari") || t.includes("recaudacion")) && !/(provincia|iva|ganancias|derechos|bienes personales|combustibles|seguridad)/.test(t) });
+      applyPeriodicUpdate("recaudacion_tributaria_arca", pv, { source: "MECON / ARCA", sourceUrl: "https://www.argentina.gob.ar/economia/ingresospublicos/dniaf",
+        description: v => `Recaudación tributaria nacional total del mes, en millones de pesos (${v.value.toLocaleString("es-AR")}), según el Ministerio de Economía.` });
+    }],
+  ];
+  for (const [id, key] of [["canasta_basica_total", "total"], ["canasta_basica_alimentaria", "alimentaria"]] as const) {
+    jobs.push([id, async () => {
+      const pv = await fetchPeriodic({ query: `canasta basica ${key}`, freq: "P1M", last: 25, min: 1e4, max: 1e8,
+        accept: t => t.includes(`canasta basica ${key}`) && !/(caba|ciudad|region|noa|nea|cuyo|patagonia|pampeana|indigencia)/.test(t) && (t.includes("gba") || t.includes("gran buenos aires") || t.includes("adulto equivalente") || t.includes("hogar")) });
+      // Si la serie es por adulto equivalente, se expresa para el hogar tipo 2 (3,09 adultos equivalentes, coeficiente oficial del INDEC)
+      const perAdult = getSeriesText(pv.seriesId).includes("adulto equivalente");
+      const k = perAdult ? 3.09 : 1;
+      const scaled = { ...pv, value: Number((pv.value * k).toFixed(0)), history: pv.history.map(h => ({ date: h.date, value: Number((h.value * k).toFixed(0)) })) };
+      applyPeriodicUpdate(id, scaled, { source: INDEC, sourceUrl: "https://www.indec.gob.ar/indec/web/Nivel4-Tema-4-43-149",
+        description: () => `Valor mensual de la canasta básica ${key === "total" ? "total (línea de pobreza)" : "alimentaria (línea de indigencia)"} del INDEC para el hogar tipo 2 (GBA), en pesos.` });
+    }]);
+  }
+  await Promise.all(jobs.map(async ([id, fn]) => {
+    try { await fn(); } catch (err) { console.warn(`[Sync INDEC/MECON] ${id}: ${(err as Error).message}`); }
+  }));
+}
+
 /** Ejecuta todas las sincronizaciones respetando el intervalo de cada fuente. El BNA va primero para tener prioridad. */
 async function runAllSyncs(force = false): Promise<void> {
   await gated("bna", 5 * 60 * 1000, syncBnaOfficial, force);
   await Promise.all([
-    gated("dolar", 5 * 60 * 1000, syncExternalDollarRates, force),
     gated("bcra", 15 * 60 * 1000, syncBCRAOfficialVariables, force),
-    gated("riesgo", 30 * 60 * 1000, syncExternalRiesgoPais, force),
     gated("inflacion", 6 * 60 * 60 * 1000, syncExternalInflation, force),
     gated("plazo", 60 * 60 * 1000, syncExternalPlazoFijoRates, force),
     gated("brasil", 60 * 60 * 1000, syncBrazilBcb, force),
+    gated("indec", 6 * 60 * 60 * 1000, syncIndecSeries, force),
   ]);
   recomputeTarjeta();
 }
@@ -886,7 +539,48 @@ async function syncBCRAOfficialVariables() {
       v.sourceUrl = "https://www.bcra.gob.ar/apis-banco-central/";
     };
     applyMonthly("ipc_inflacion_mensual", 27, ["inflacion"], -5, 30);
-    applyMonthly("rem_inflacion_esperada", 29, ["esperada", "rem"], 0, 15);
+
+    // REM (id 29): mediana de la inflación esperada para los próximos 12 meses, en % interanual
+    try {
+      const item = catalog.find(x => x.idVariable === 29);
+      const v = variablesStore.find(x => x.id === "rem_inflacion_esperada");
+      const desc = normText(item?.descripcion || "");
+      if (item && v && desc.includes("rem") && desc.includes("esperada") && item.ultValorInformado > 0 && item.ultValorInformado < 400) {
+        const pts = (await fetchBcraOfficialSeries(29, 800))
+          .filter(p => Number.isFinite(p?.valor) && /^\d{4}-\d{2}-\d{2}/.test(String(p?.fecha)) && String(p.fecha).slice(0, 10) <= getArgentinaTodayDate())
+          .sort((a, b) => a.fecha.localeCompare(b.fecha));
+        const last = pts[pts.length - 1];
+        const cur = last ? { value: last.valor, date: last.fecha.slice(0, 10) } : { value: item.ultValorInformado, date: String(item.ultFechaInformada).slice(0, 10) };
+        // un punto por mes (el último de cada mes) para que la variación sea contra el relevamiento anterior
+        const byMonth = new Map<string, { date: string; value: number }>();
+        for (const p of pts) byMonth.set(p.fecha.slice(0, 7), { date: p.fecha.slice(0, 10), value: Number(p.valor.toFixed(2)) });
+        const history = [...byMonth.values()].slice(-24);
+        applyPeriodicUpdate("rem_inflacion_esperada", { value: Number(cur.value.toFixed(2)), date: cur.date, history: history.length ? history : [{ date: cur.date, value: cur.value }] }, {
+          source: "BCRA (REM)", sourceUrl: "https://www.bcra.gob.ar/relevamiento-expectativas-de-mercado-rem/",
+          description: vv => `Inflación esperada para los próximos 12 meses (mediana del Relevamiento de Expectativas de Mercado, REM, del BCRA): ${fmtNum(vv.value)}% interanual.` });
+      } else {
+        console.warn("[Sync BCRA] REM: variable 29 no coincide con la descripción/rango esperados");
+      }
+    } catch (err) { console.warn("[Sync BCRA] REM:", (err as Error).message); }
+
+    // Crédito al sector privado (stock, en millones de pesos): se identifica por descripción y se valida contra el valor previo
+    const applyStock = (varId: string, must: string[], none: string[]) => {
+      const v = variablesStore.find(x => x.id === varId);
+      if (!v) return;
+      const item = catalog.find(it => {
+        const d = normText(it.descripcion || "");
+        return must.every(k => d.includes(k)) && !none.some(k => d.includes(k));
+      });
+      if (!item) { console.warn(`[Sync BCRA] ${varId}: no hay variable de catálogo que coincida (${must.join("+")})`); return; }
+      const val = item.ultValorInformado, date = String(item.ultFechaInformada || "").slice(0, 10);
+      if (!(val > v.value * 0.3 && val < v.value * 3) || !date || date > getArgentinaTodayDate() || date < v.lastUpdated) return;
+      v.value = Number(val.toFixed(2)); v.live = true; v.fetchedAt = new Date().toISOString(); v.lastUpdated = date;
+      v.source = "BCRA"; v.sourceUrl = "https://www.bcra.gob.ar/apis-banco-central/";
+      v.description = `${item.descripcion} (millones de pesos, BCRA).`;
+      officialFreshAt[varId] = Date.now();
+    };
+    applyStock("stock_credito_privado", ["prestamos", "sector privado", "pesos"], ["dolares", "tasa", "var"]);
+    applyStock("creditos_hipotecarios_uva", ["hipotecario", "uva"], ["tasa", "dolares"]);
 
     console.log("[Auto-Sync BCRA] Sincronización oficial exitosa con API v4.0 de bcra.gob.ar (Reservas, Dólar Divisa, UVA, CER, ICL, BADLAR, IPC, REM)");
   } catch (err) {
@@ -1049,7 +743,7 @@ async function startServer() {
       liveVariables: liveCount,
       referenceVariables: variablesStore.length - liveCount,
       frequency: "cada 5 minutos",
-      sources: ["BCRA (API v4.0)", "BNA", "INDEC", "MECON", "ARCA", "BCB", "IBGE", "B3"]
+      sources: ["BNA", "BCRA (API v4.0 y Transparencia)", "INDEC (datos.gob.ar)", "MECON", "ARCA", "BCB"]
     });
   });
 
@@ -1104,34 +798,6 @@ async function startServer() {
     } catch (err: any) {
       res.status(502).json({ error: `No se pudo obtener la serie para la variable ${id} del BCRA`, details: err?.message });
     }
-  });
-
-  // API 1f: Proxy de Riesgo País Argentina (Bloomberg Línea / EMBI+ JP Morgan)
-  app.get("/api/riesgo-pais", async (req, res) => {
-    try {
-      const live = await fetchLiveRiesgoPaisData();
-      if (live) {
-        return res.json({
-          valor: live.valor,
-          prevValor: live.prevValor,
-          change: live.change,
-          fecha: live.fecha,
-          source: live.source,
-          sourceUrl: live.sourceUrl,
-          bloombergHeadline: live.bloombergHeadline,
-          bloombergUrl: live.bloombergUrl
-        });
-      }
-    } catch {}
-    const v = variablesStore.find(x => x.id === "riesgo_pais_embi");
-    res.json({
-      valor: v?.value || 829,
-      prevValor: v?.prevPublishedValue || 852,
-      change: v?.change ?? -23,
-      fecha: v?.lastUpdated || "2026-11-12",
-      source: "Bloomberg Línea / JP Morgan",
-      sourceUrl: "https://www.bloomberglinea.com/latinoamerica/argentina/"
-    });
   });
 
   // API 1d: List comparative electronic personal fixed-term deposit rates of main banks

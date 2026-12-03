@@ -11,7 +11,8 @@ const CATALOG = [
   { idVariable: 5, descripcion: 'Tipo de Cambio Mayorista ($ por US$) Comunicación A 3500', ultValorInformado: 1480, ultFechaInformada: day(-1) },
   { idVariable: 7, descripcion: 'BADLAR en pesos de bancos privados (en % n.a.)', ultValorInformado: 24.5, ultFechaInformada: day(-1) },
   { idVariable: 27, descripcion: 'Inflación mensual (variación en % mensual)', ultValorInformado: 2.4, ultFechaInformada: '2026-10-31' },
-  { idVariable: 29, descripcion: 'Inflación esperada - REM (próximos 12 meses, % n.a.)', ultValorInformado: 21.0, ultFechaInformada: '2026-10-31' }, // fuera de rango mensual: debe descartarse
+  { idVariable: 29, descripcion: 'Inflación esperada - REM - Próximos 12 meses - MEDIANA (variación en % i.a.)', ultValorInformado: 21.0, ultFechaInformada: '2026-10-31' },
+  { idVariable: 137, descripcion: 'Préstamos de las entidades financieras al sector privado - en pesos (en millones de pesos)', ultValorInformado: 40000000, ultFechaInformada: day(-2) },
   { idVariable: 30, descripcion: 'CER - Coeficiente de Estabilización de Referencia', ultValorInformado: 520.1, ultFechaInformada: day(0) },
   { idVariable: 31, descripcion: 'Unidad de Valor Adquisitivo (UVA)', ultValorInformado: 2300, ultFechaInformada: day(20) }, // fecha futura en el catálogo
   { idVariable: 40, descripcion: 'Variable que no es el ICL', ultValorInformado: 99, ultFechaInformada: day(-1) }, // descripción que no coincide
@@ -28,10 +29,32 @@ globalThis.fetch = async (input, init) => {
   const failDirect = process.env.MOCK_DIRECT_FAIL === '1';
   if (u.host === 'apis.datos.gob.ar') {
     if (failDirect) return json({}, 503);
-    // IPC nivel general: 40 meses, +2% mensual hasta el mes anterior al actual
-    const now = new Date(); const rows = [];
-    for (let i = 39; i >= 1; i--) { const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1)); rows.push([d.toISOString().slice(0, 10), Number((5000 * Math.pow(1.02, 40 - i)).toFixed(2))]); }
-    return json({ data: rows });
+    const now = new Date();
+    const monthly = (n, f, step = 1) => { const rows = []; for (let i = n; i >= 1; i -= step) { const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1)); rows.push([d.toISOString().slice(0, 10), Number(f(n - i).toFixed(2))]); } return rows; };
+    if (u.pathname.includes('/search')) {
+      const q = u.searchParams.get('q') || '';
+      const F = (id, title, frequency = 'R/P1M') => ({ field: { id, title, description: title, frequency } });
+      const all = [
+        F('SRC.RIPTE', 'RIPTE remuneracion imponible promedio de los trabajadores estables'),
+        F('SRC.DESOC', 'Tasa de desocupacion total aglomerados EPH', 'R/P3M'),
+        F('SRC.POBR', 'Incidencia de la pobreza en personas', 'R/P6M'),
+        F('SRC.REC', 'Recursos tributarios totales', 'R/P1M'),
+        F('SRC.CBT', 'Canasta basica total adulto equivalente GBA', 'R/P1M'),
+        F('SRC.CBA', 'Canasta basica alimentaria adulto equivalente GBA', 'R/P1M'),
+      ];
+      return json({ data: all.filter(x => q.split(' ').some(w => w.length > 3 && x.field.title.toLowerCase().includes(w.toLowerCase()))) });
+    }
+    const id = u.searchParams.get('ids') || '';
+    if (id.startsWith('148.3')) return json({ data: monthly(40, i => 5000 * Math.pow(1.02, i)) });
+    if (id.startsWith('143.3')) return json({ data: monthly(37, i => 150 * Math.pow(1.003, i)) });
+    if (id.startsWith('448.1')) return json({ data: monthly(40, i => 4000 * Math.pow(1.015, i)) });
+    if (id === 'SRC.RIPTE') return json({ data: monthly(25, i => 1900000 * Math.pow(1.02, i)) });
+    if (id === 'SRC.DESOC') return json({ data: monthly(20, i => 7 + (i % 3) * 0.1, 3) });
+    if (id === 'SRC.POBR') return json({ data: monthly(12, i => 0.3 + (i % 2) * 0.01, 6) });
+    if (id === 'SRC.REC') return json({ data: monthly(25, i => 12000000 * Math.pow(1.02, i)) });
+    if (id === 'SRC.CBT') return json({ data: monthly(25, i => 600000 * Math.pow(1.02, i)) });
+    if (id === 'SRC.CBA') return json({ data: monthly(25, i => 270000 * Math.pow(1.02, i)) });
+    return json({ data: [] });
   }
   if (u.host === 'api.bcra.gob.ar' && u.pathname.includes('/transparencia/')) {
     if (failDirect) return json({}, 503);
@@ -49,7 +72,7 @@ globalThis.fetch = async (input, init) => {
     const m = u.pathname.match(/monetarias\/(\d+)$/i);
     if (m) {
       const id = Number(m[1]);
-      const base = { 1: 45000, 5: 1470, 7: 24, 30: 500, 31: 2200, 40: 36 }[id] ?? 1;
+      const base = { 1: 45000, 5: 1470, 7: 24, 29: 20, 30: 500, 31: 2200, 40: 36 }[id] ?? 1;
       const step = { 1: 25, 5: 0.25, 7: 0.01, 30: 0.5, 31: 2.5, 40: 0.05 }[id] ?? 0.01;
       // BADLAR en orden ascendente (el resto descendente): el servidor no debe asumir el orden
       return json({ results: [{ idVariable: id, detalle: series(id, base, step, id === 7 ? 'asc' : 'desc') }] });

@@ -178,124 +178,80 @@ export function getDailyNewsBriefing(
   }
 
   // ==========================================================================
-  // INSIGHTS PARA ARGENTINA (Derivados algorítmicamente de los datos de la app)
+  // INSIGHTS PARA ARGENTINA: solo variables de fuentes oficiales (BNA, BCRA, INDEC)
   // ==========================================================================
   const bnaBilleteVar = getVar('bna_dolar_billete');
   const mayoristaVar = getVar('bna_dolar_divisa');
-  const blueVar = getVar('dolar_blue');
-  const mepVar = getVar('dolar_mep_byma');
-  const cclVar = getVar('dolar_ccl_byma');
-  const riesgoVar = getVar('riesgo_pais_embi');
+  const tarjetaVar = getVar('dolar_tarjeta');
   const ipcVar = getVar('ipc_inflacion_mensual');
+  const remVar = getVar('rem_inflacion_esperada');
   const pfVar = getVar('tasa_plazo_fijo_bna');
   const badlarVar = getVar('tasa_badlar');
   const reservasVar = getVar('reservas_brutas') ?? getVar('reservas_bcra');
-  const adefaVar = getVar('produccion_automotriz_adefa');
-  const cameVar = getVar('ventas_minoristas_came');
-  const ciaraVar = getVar('liquidacion_ciara_cec');
+  const emaeVar = getVar('emae_actividad_indec');
   const ripteVar = getVar('ripte_salario_estable');
   const desempleoVar = getVar('tasa_desempleo_indec');
   const pobrezaVar = getVar('tasa_pobreza_indec');
 
-  // Valores base con fallbacks oficiales seguros
-  const bnaVal = bnaBilleteVar?.value ?? 1560;
-  const mayoristaVal = mayoristaVar?.value ?? 1560;
-  const blueVal = blueVar?.value ?? 1565;
-  const mepVal = mepVar?.value ?? 1568.80;
-  const cclVal = cclVar?.value ?? 1650.30;
-  const riesgoVal = riesgoVar?.value ?? 829;
-  const ipcVal = ipcVar?.value ?? 1.9;
-  const tnaPf = pfVar?.value ?? 19.25;
-  const tnaBadlar = badlarVar?.value ?? 22.60;
-  const reservasVal = reservasVar?.value ?? 50603;
-  const adefaRaw = adefaVar?.value ?? 40426;
-  const adefaUnits = adefaRaw > 0 && adefaRaw < 500 ? Math.round(adefaRaw * 1000) : Math.round(adefaRaw);
-  const cameVal = cameVar?.value ?? -1.6;
-  const ciaraVal = ciaraVar?.value ?? 625;
-  const ripteVal = ripteVar?.value ?? 2022244.09;
-  const desempleoVal = desempleoVar?.value ?? 7.9;
-  const pobrezaVal = pobrezaVar?.value ?? 32.3;
-
-  // --------------------------------------------------------------------------
-  // CÁLCULO DE INSIGHT 1: Brechas Cambiarias y Costo de Canje Bursátil
-  // --------------------------------------------------------------------------
-  const brechaBlue = Number((((blueVal - bnaVal) / bnaVal) * 100).toFixed(1));
-  const brechaMep = Number((((mepVal - mayoristaVal) / mayoristaVal) * 100).toFixed(1));
-  const brechaCcl = Number((((cclVal - mayoristaVal) / mayoristaVal) * 100).toFixed(1));
-  const costoCanjeCable = Number((((cclVal - mepVal) / mepVal) * 100).toFixed(2));
-
+  const num = (v: { value: number } | undefined) => (v && Number.isFinite(v.value) ? v.value : NaN);
   const fmtPct = (v: number, decimals = 1, signed = false) =>
-    `${signed && v > 0 ? '+' : ''}${v.toFixed(decimals).replace('.', ',')}%`;
+    Number.isFinite(v) ? `${signed && v > 0 ? '+' : ''}${v.toFixed(decimals).replace('.', ',')}%` : 's/d';
+  const fmtMoney = (v: number, d = 2) =>
+    Number.isFinite(v) ? `$${v.toLocaleString('es-AR', { minimumFractionDigits: d, maximumFractionDigits: d })}` : 's/d';
 
-  const blueStr = `$${blueVal.toLocaleString('es-AR')}`;
-  const mepStr = `$${mepVal.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-  const cclStr = `$${cclVal.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-  const bnaStr = `$${bnaVal.toLocaleString('es-AR')}`;
+  const bnaVal = num(bnaBilleteVar);
+  const mayoristaVal = num(mayoristaVar);
+  const tarjetaVal = num(tarjetaVar);
+  const ipcVal = num(ipcVar);
+  const remVal = num(remVar);
+  const tnaPf = num(pfVar);
+  const tnaBadlar = num(badlarVar);
+  const reservasVal = num(reservasVar);
+  const emaeVal = num(emaeVar);
+  const ripteVal = num(ripteVar);
+  const desempleoVal = num(desempleoVar);
+  const pobrezaVal = num(pobrezaVar);
 
-  // --------------------------------------------------------------------------
-  // CÁLCULO DE INSIGHT 2: Riesgo País, Tendencia Histórica y Sobrecosto
-  // --------------------------------------------------------------------------
-  const riesgoChange = riesgoVar?.change ?? -23;
-  const sobrecostoAnual = (riesgoVal / 100).toFixed(2).replace('.', ',');
-  let minRiesgo = riesgoVal;
-  let maxRiesgo = riesgoVal;
-  if (riesgoVar?.history && riesgoVar.history.length > 0) {
-    const vals = riesgoVar.history.map(h => h.value);
-    minRiesgo = Math.min(...vals);
-    maxRiesgo = Math.max(...vals);
-  }
+  // INSIGHT 1: diferencial minorista (BNA) vs mayorista (BCRA A 3500) y dólar tarjeta
+  const spread = Number.isFinite(bnaVal) && Number.isFinite(mayoristaVal) && mayoristaVal > 0
+    ? Number((((bnaVal - mayoristaVal) / mayoristaVal) * 100).toFixed(1)) : NaN;
+  const bnaChangePct = bnaBilleteVar?.changePercent;
 
-  // --------------------------------------------------------------------------
-  // CÁLCULO DE INSIGHT 3: Ecuación del Ahorro (Tasa Efectiva Mensual vs Inflación)
-  // --------------------------------------------------------------------------
-  const temPf = Number(((tnaPf * 30) / 365).toFixed(2));
-  const rendimientoRealMensual = Number((temPf - ipcVal).toFixed(2));
-  const temBadlar = Number(((tnaBadlar * 30) / 365).toFixed(2));
+  // INSIGHT 3: ahorro vs inflación
+  const temPf = Number.isFinite(tnaPf) ? Number(((tnaPf * 30) / 365).toFixed(2)) : NaN;
+  const rendimientoRealMensual = Number.isFinite(temPf) && Number.isFinite(ipcVal) ? Number((temPf - ipcVal).toFixed(2)) : NaN;
+  const temBadlar = Number.isFinite(tnaBadlar) ? Number(((tnaBadlar * 30) / 365).toFixed(2)) : NaN;
 
-  // --------------------------------------------------------------------------
-  // CÁLCULO DE INSIGHT 4: Dinámica de Reservas del BCRA
-  // --------------------------------------------------------------------------
-  const reservasStr = `US$ ${reservasVal.toLocaleString('es-AR')} M`;
-  const reservasChange = reservasVar?.change ?? 24;
-  const reservasDeltaStr = `${reservasChange > 0 ? '+' : reservasChange < 0 ? '-' : ''}US$ ${Math.abs(reservasChange)}`;
+  // INSIGHT 4: reservas
+  const reservasStr = Number.isFinite(reservasVal) ? `US$ ${reservasVal.toLocaleString('es-AR')} M` : 's/d';
+  const reservasChange = reservasVar?.change ?? 0;
+  const reservasDeltaStr = `${reservasChange > 0 ? '+' : reservasChange < 0 ? '-' : ''}US$ ${Math.abs(reservasChange).toLocaleString('es-AR')}`;
 
-  // --------------------------------------------------------------------------
-  // CÁLCULO DE INSIGHT 5: Economía Real, Empleo y Salarios
-  // --------------------------------------------------------------------------
-  const desempleoStr = fmtPct(desempleoVal, 1);
-  const pobrezaStr = fmtPct(pobrezaVal, 1);
-  const adefaStr = adefaUnits.toLocaleString('es-AR');
-  const cameStr = fmtPct(cameVal, 1, true);
-  const ripteStr = `$${ripteVal.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-
-  // --------------------------------------------------------------------------
-  // CONSTRUCCIÓN DE LAS 5 CLAVES CON INSIGHTS BASADOS EN DATOS
-  // --------------------------------------------------------------------------
   const items: DailyNewsItem[] = [
     {
-      id: 'insight-1-brechas-cambiarias',
+      id: 'insight-1-dolar-oficial',
       order: 1,
-      badge: 'Mercado Cambiario & Brechas',
+      badge: 'Mercado Cambiario Oficial',
       emoji: '💵',
-      title: `Brecha Blue-Oficial en ${fmtPct(brechaBlue, 1, true)} y costo de canje bursátil (CCL vs MEP) en ${fmtPct(costoCanjeCable, 2)}`,
-      highlightNumber: fmtPct(brechaBlue, 1, true),
-      highlightLabel: `Brecha Blue (${blueStr}) vs Oficial BNA (${bnaStr})`,
-      summary: `El Dólar Blue cotiza a ${blueStr} frente al Oficial BNA de ${bnaStr}, consolidando una brecha del ${fmtPct(brechaBlue, 1)}. En el plano bursátil de BYMA, el Dólar MEP opera en ${mepStr} (brecha del ${fmtPct(brechaMep, 1)}) y el CCL en ${cclStr} (brecha del ${fmtPct(brechaCcl, 1)}), con un costo de canje para transferencias al exterior del ${fmtPct(costoCanjeCable, 2)}. Variación de 24h: Blue ${blueVar?.changePercent ? fmtPct(blueVar.changePercent, 2, true) : 'estable'}.`,
-      whyItMatters: 'Una brecha cambiaria contenida en un dígito elimina los incentivos al arbitraje informal y desacelera la remarcación preventiva de precios en la cadena comercial.',
-      source: 'Ámbito / BYMA / Banco Nación',
+      title: `Dólar minorista BNA en ${fmtMoney(bnaVal, 0)} y mayorista BCRA en ${fmtMoney(mayoristaVal, 2)}`,
+      highlightNumber: fmtMoney(bnaVal, 0),
+      highlightLabel: `Minorista BNA (venta) vs. mayorista A 3500 ${fmtMoney(mayoristaVal, 2)}`,
+      summary: `El dólar billete del Banco Nación cotiza a ${fmtMoney(bnaVal, 2)} (${bnaChangePct !== undefined ? fmtPct(bnaChangePct, 2, true) : 'sin cambios'} vs. la rueda anterior) y el tipo de cambio mayorista de referencia del BCRA (Com. A 3500) en ${fmtMoney(mayoristaVal, 2)}, un diferencial minorista-mayorista del ${fmtPct(spread, 1)}. El dólar tarjeta, con la percepción sobre el minorista BNA, se ubica en ${fmtMoney(tarjetaVal, 2)}.`,
+      whyItMatters: 'El diferencial entre la cotización minorista y la mayorista mide el costo de acceso al dólar oficial para el público y orienta la formación de precios de bienes importados.',
+      source: 'Banco Nación / BCRA',
       tag: 'argentina'
     },
     {
-      id: 'insight-2-riesgo-pais-tendencia',
+      id: 'insight-2-inflacion-expectativas',
       order: 2,
-      badge: 'Riesgo Soberano & Bonos',
-      emoji: '📉',
-      title: `Riesgo País en ${riesgoVal} pb: sobrecosto financiero del ${sobrecostoAnual}% anual`,
-      highlightNumber: `${riesgoVal} pb`,
-      highlightLabel: `Cierre diario EMBI+ JP Morgan (${riesgoChange > 0 ? '+' : ''}${riesgoChange} pb vs. cierre previo)`,
-      summary: `El riesgo país se sitúa en ${riesgoVal} pb al cierre oficial diario publicado por J.P. Morgan, tras registrar una variación de ${riesgoChange > 0 ? '+' : ''}${riesgoChange} pb frente al cierre previo. En la serie reciente, el indicador osciló entre un mínimo de ${minRiesgo} pb y un máximo de ${maxRiesgo} pb, lo que equivale a un sobrecosto de endeudamiento del ${sobrecostoAnual}% anual sobre la tasa libre de riesgo de los Bonos del Tesoro de EE.UU.`,
-      whyItMatters: 'La compresión del spread soberano mejora directamente la valuación de los activos argentinos y abarata las futuras emisiones de deuda para inversión privada.',
-      source: 'Bloomberg Línea / JP Morgan',
+      badge: 'Inflación & Expectativas',
+      emoji: '📈',
+      title: `IPC mensual en ${fmtPct(ipcVal, 1)} y expectativa REM a 12 meses en ${fmtPct(remVal, 1)} i.a.`,
+      highlightNumber: fmtPct(ipcVal, 1),
+      highlightLabel: `IPC nacional INDEC (último mes publicado) · REM 12 meses ${fmtPct(remVal, 1)} i.a.`,
+      summary: `La inflación mensual del último mes publicado por el INDEC fue de ${fmtPct(ipcVal, 1)}. El Relevamiento de Expectativas de Mercado (REM) del BCRA proyecta una inflación de ${fmtPct(remVal, 1)} interanual para los próximos 12 meses (mediana de los analistas).`,
+      whyItMatters: 'Contrastar la inflación observada con las expectativas del REM indica si el mercado espera que la desinflación continúe, se estanque o se revierta.',
+      source: 'INDEC / BCRA (REM)',
       tag: 'argentina'
     },
     {
@@ -303,38 +259,38 @@ export function getDailyNewsBriefing(
       order: 3,
       badge: 'Ecuación del Ahorro & Rendimiento Real',
       emoji: '📊',
-      title: `Plazo Fijo BNA rinde ${fmtPct(temPf, 2)} TEM frente al ${fmtPct(ipcVal, 2)} de IPC mensual (Diferencial: ${fmtPct(rendimientoRealMensual, 2, true)})`,
+      title: `Plazo Fijo BNA rinde ${fmtPct(temPf, 2)} TEM frente al ${fmtPct(ipcVal, 2)} de IPC mensual (diferencial ${fmtPct(rendimientoRealMensual, 2, true)})`,
       highlightNumber: `${fmtPct(temPf, 2)} TEM`,
       highlightLabel: `TEM a 30 días (${fmtPct(tnaPf, 2)} TNA) vs IPC ${fmtPct(ipcVal, 2)} mensual`,
-      summary: `Con una TNA del ${fmtPct(tnaPf, 2)} en el plazo fijo tradicional minorista del BNA, la Tasa Efectiva Mensual (TEM) a 30 días se ubica en ${fmtPct(temPf, 2)}. Frente a la inflación mensual del ${fmtPct(ipcVal, 2)} informada por el INDEC, el rendimiento real arroja un diferencial de ${fmtPct(rendimientoRealMensual, 2, true)} mensual. En el segmento mayorista, la tasa BADLAR de bancos privados (${fmtPct(tnaBadlar, 2)} TNA) equivale a una TEM del ${fmtPct(temBadlar, 2)}.`,
-      whyItMatters: 'Un diferencial real cercano a la paridad con el IPC preserva el capital de los ahorristas bancarios sin generar desintermediación financiera.',
+      summary: `Con una TNA del ${fmtPct(tnaPf, 2)} en el plazo fijo a 30 días del BNA (Régimen de Transparencia del BCRA), la Tasa Efectiva Mensual se ubica en ${fmtPct(temPf, 2)}. Frente a la inflación mensual del ${fmtPct(ipcVal, 2)} del INDEC, el rendimiento real es de ${fmtPct(rendimientoRealMensual, 2, true)} mensual. La tasa BADLAR de bancos privados (${fmtPct(tnaBadlar, 2)} TNA) equivale a una TEM del ${fmtPct(temBadlar, 2)}.`,
+      whyItMatters: 'Un diferencial real cercano a cero o positivo preserva el capital de los ahorristas en pesos.',
       source: 'INDEC / BCRA / Banco Nación',
       tag: 'argentina'
     },
     {
-      id: 'insight-4-reservas-cobertura',
+      id: 'insight-4-reservas',
       order: 4,
-      badge: 'Reservas del BCRA & Respaldo',
+      badge: 'Reservas del BCRA',
       emoji: '🏛️',
-      title: `Reservas Internacionales del BCRA en ${reservasStr} con saldo diario de ${reservasDeltaStr} M`,
+      title: `Reservas Internacionales del BCRA en ${reservasStr} (${reservasDeltaStr} M en la jornada)`,
       highlightNumber: reservasStr,
-      highlightLabel: `Stock Oficial BCRA (${reservasDeltaStr} M)`,
-      summary: `Las Reservas Internacionales brutas del BCRA alcanzan ${reservasStr}, con una variación de ${reservasDeltaStr} millones en la jornada. El flujo de ingresos se complementa con la liquidación agroindustrial de CIARA-CEC, que aportó US$ ${ciaraVal} millones en el mercado de cambios, apuntalando la cobertura monetaria.`,
-      whyItMatters: 'El nivel de reservas líquidas publicado por la autoridad monetaria determina la capacidad de absorción ante fluctuaciones externas y asegura el cumplimiento de compromisos financieros.',
-      source: 'BCRA / CIARA-CEC',
+      highlightLabel: `Stock oficial BCRA (${reservasDeltaStr} M)`,
+      summary: `Las Reservas Internacionales brutas del BCRA alcanzan ${reservasStr}, con una variación de ${reservasDeltaStr} millones respecto de la publicación anterior (cifras provisorias sujetas a revisión por valuación).`,
+      whyItMatters: 'El nivel de reservas determina la capacidad de la autoridad monetaria para absorber shocks externos y cumplir compromisos financieros.',
+      source: 'BCRA',
       tag: 'argentina'
     },
     {
-      id: 'insight-5-actividad-consumo-salarios',
+      id: 'insight-5-actividad-empleo-salarios',
       order: 5,
       badge: 'Economía Real, Empleo & Social',
       emoji: '🏭',
-      title: `Desocupación en ${desempleoStr} y pobreza en ${pobrezaStr} (INDEC), con industria en ${adefaStr} vehículos`,
-      highlightNumber: `${desempleoStr} / ${pobrezaStr}`,
-      highlightLabel: `Desocupación 2T (${desempleoStr}) y Pobreza 1S (${pobrezaStr}) INDEC`,
-      summary: `La EPH del INDEC marca una tasa de desocupación del ${desempleoStr} (2.º trimestre de 2026) y una incidencia de la pobreza del ${pobrezaStr} en personas (1.º semestre de 2026). En la economía real, las terminales automotrices produjeron ${adefaStr} vehículos en el mes (ADEFA), las ventas minoristas pyme (CAME) variaron ${cameStr} interanual real y el salario formal promedio (RIPTE) se ubica en ${ripteStr}.`,
-      whyItMatters: 'Cruzar el pulso fabril y comercial con las tasas de desempleo y pobreza del INDEC permite evaluar si la reactivación sectorial se traduce en empleo formal e ingresos reales.',
-      source: 'INDEC (EPH) / ADEFA / CAME / Sec. Trabajo',
+      title: `Desocupación en ${fmtPct(desempleoVal, 1)} y pobreza en ${fmtPct(pobrezaVal, 1)} (INDEC), con EMAE en ${fmtPct(emaeVal, 1, true)} i.a.`,
+      highlightNumber: `${fmtPct(desempleoVal, 1)} / ${fmtPct(pobrezaVal, 1)}`,
+      highlightLabel: `Desocupación (EPH) y Pobreza (EPH) INDEC`,
+      summary: `La EPH del INDEC marca una desocupación del ${fmtPct(desempleoVal, 1)} y una pobreza del ${fmtPct(pobrezaVal, 1)} de las personas. La actividad económica (EMAE) varió ${fmtPct(emaeVal, 1, true)} interanual y el salario formal promedio (RIPTE) se ubica en ${fmtMoney(ripteVal, 2)}.`,
+      whyItMatters: 'Cruzar actividad, salarios y empleo permite evaluar si la evolución de la economía se traduce en ingresos y trabajo formal.',
+      source: 'INDEC (EPH, EMAE) / Sec. Trabajo (RIPTE)',
       tag: 'argentina'
     }
   ];
@@ -342,7 +298,7 @@ export function getDailyNewsBriefing(
   return {
     country: 'AR',
     title: '5 Claves Económicas del Día (Insights de Datos)',
-    subtitle: `Brecha Blue (${fmtPct(brechaBlue, 1, true)}) · Riesgo (${riesgoVal} pb) · Plazo Fijo vs IPC (TEM ${fmtPct(temPf, 2)} vs ${fmtPct(ipcVal, 2)}) · Reservas (${reservasStr}) · Industria (${adefaStr} unid.)`,
+    subtitle: `Dólar BNA (${fmtMoney(bnaVal, 0)}) · IPC (${fmtPct(ipcVal, 1)}) · Plazo Fijo vs IPC (TEM ${fmtPct(temPf, 2)} vs ${fmtPct(ipcVal, 2)}) · Reservas (${reservasStr}) · Desocupación (${fmtPct(desempleoVal, 1)})`,
     readingTimeMinutes: 2,
     editionTime: formatToDayMonthYear(todayStr),
     lastUpdatedDate: todayStr,

@@ -1,3 +1,4 @@
+import { onlyOfficial, isOfficialVariableId } from './officialPolicy';
 import { EconomicVariable, EconomicTopic } from './types';
 import { getArgentinaTodayDate } from './dailySync';
 
@@ -89,18 +90,18 @@ export function createHistoricalSeries(
 /**
  * Catálogo de Temas de Interés Económico con fuentes públicas y cámaras sectoriales asociadas.
  */
-export const ECONOMIC_TOPICS: EconomicTopic[] = [
+const ALL_ECONOMIC_TOPICS: EconomicTopic[] = [
   {
     id: 'cambiario_divisas',
     name: 'Mercado Cambiario y Divisas',
     shortName: 'Cambiario & Divisas',
-    tagline: 'Cotizaciones oficiales BNA, tipos de cambio financieros y liquidación del comercio exterior',
-    description: 'Monitoreo diario del valor del dólar en ventanilla y transferencias electrónicas del Banco de la Nación Argentina, paridades bursátiles de BYMA y liquidación de divisas de la agroindustria.',
+    tagline: 'Cotizaciones oficiales del BNA y del BCRA, dólar tarjeta y reservas internacionales',
+    description: 'Monitoreo diario del dólar minorista del Banco de la Nación Argentina, el tipo de cambio mayorista de referencia del BCRA (Com. A 3500), el dólar tarjeta y las reservas internacionales.',
     iconName: 'Coins',
     accentColor: 'amber',
     imageUrl: 'https://images.unsplash.com/photo-1642543492481-44e81e3914a7?auto=format&fit=crop&w=1200&q=80',
     imageAlt: 'Matriz telemétrica de mercado financiero y tipos de cambio institucionales',
-    visualSummary: 'BNA $1.560 · Blue $1.565 · MEP $1.568,80 · CCL $1.650,30',
+    visualSummary: 'BNA billete · BNA divisa · Mayorista BCRA · Reservas',
     country: 'AR',
     sources: [
       { id: 'bna', name: 'BNA', fullName: 'Banco de la Nación Argentina', type: 'publica', scope: 'Entidad Financiera Pública Oficial', url: 'https://www.bna.com.ar' },
@@ -124,13 +125,13 @@ export const ECONOMIC_TOPICS: EconomicTopic[] = [
     id: 'precios_inflacion',
     name: 'Precios, Inflación y Canastas',
     shortName: 'Precios & Canastas',
-    tagline: 'IPC mensual del INDEC, pronósticos del REM BCRA y valor de canastas básicas de consumo',
-    description: 'Evolución oficial del costo de vida medida por el Instituto Nacional de Estadística y Censos (INDEC), proyección de precios del relevamiento del BCRA y costo de construcción de la CAC.',
+    tagline: 'IPC mensual del INDEC, expectativas del REM BCRA y canastas básicas',
+    description: 'Evolución oficial del costo de vida medida por el Instituto Nacional de Estadística y Censos (INDEC), expectativas de inflación del relevamiento del BCRA (REM) y canastas básicas del INDEC.',
     iconName: 'Percent',
     accentColor: 'blue',
     imageUrl: 'https://images.unsplash.com/photo-1590283603385-17ffb3a7f29f?auto=format&fit=crop&w=1200&q=80',
     imageAlt: 'Visualización analítica de índices de precios al consumidor y canastas',
-    visualSummary: 'IPC 1,9% · REM 2,1% · CBT $986k · Mayorista 1,5%',
+    visualSummary: 'IPC mensual · REM 12 meses · Canastas CBT/CBA · Mayorista',
     country: 'AR',
     sources: [
       { id: 'indec', name: 'INDEC', fullName: 'Instituto Nacional de Estadística y Censos', type: 'publica', scope: 'Organismo Rector de Estadísticas Oficiales', url: 'https://www.indec.gob.ar' },
@@ -151,12 +152,12 @@ export const ECONOMIC_TOPICS: EconomicTopic[] = [
     name: 'Tasas de Interés y Ahorro',
     shortName: 'Tasas & Ahorro',
     tagline: 'Tasas de plazo fijo, referencia BADLAR de bancos privados, valor de la UVA y CER oficial',
-    description: 'Rendimientos en pesos del sistema bancario informados por el Banco Central, tasas de caución bursátil y coeficiente de ajuste por inflación para créditos y depósitos.',
+    description: 'Rendimientos en pesos del sistema bancario informados por el Banco Central y coeficientes de ajuste (UVA y CER) para créditos y depósitos.',
     iconName: 'BadgePercent',
     accentColor: 'emerald',
     imageUrl: 'https://images.unsplash.com/photo-1611974789855-9c2a0a7236a3?auto=format&fit=crop&w=1200&q=80',
     imageAlt: 'Rendimiento porcentual de instrumentos financieros de renta fija',
-    visualSummary: 'Plazo Fijo 19,25% · BADLAR 23,13% · UVA $2.176,21',
+    visualSummary: 'Plazo Fijo BNA · BADLAR · UVA · CER',
     country: 'AR',
     sources: [
       { id: 'bcra_tasas', name: 'BCRA', fullName: 'Banco Central de la República Argentina', type: 'publica', scope: 'Regulación de Tasas y API Oficial de Series', url: 'https://www.bcra.gob.ar/apis-banco-central/' },
@@ -176,13 +177,13 @@ export const ECONOMIC_TOPICS: EconomicTopic[] = [
     id: 'actividad_industria',
     name: 'Actividad Productiva e Industria',
     shortName: 'Actividad & Industria',
-    tagline: 'Producción automotriz, consumo eléctrico mayorista, ventas pyme y actividad económica',
-    description: 'Evolución de los motores de la economía real: ensamblaje fabril informado por ADEFA, despacho energético de CAMMESA y ventas comerciales de CAME.',
+    tagline: 'Actividad económica (EMAE) y recaudación tributaria',
+    description: 'Evolución de la economía real según organismos oficiales: actividad económica (EMAE) del INDEC y recaudación tributaria de ARCA.',
     iconName: 'Factory',
     accentColor: 'yellow',
     imageUrl: 'https://images.unsplash.com/photo-1558494949-ef010cbdcc31?auto=format&fit=crop&w=1200&q=80',
     imageAlt: 'Telemetría de potencia industrial, capacidad instalada y consumo eléctrico',
-    visualSummary: 'ADEFA 40.426 · Ventas CAME -1,6% · CAMMESA 11,2k GWh',
+    visualSummary: 'EMAE interanual · Recaudación ARCA',
     country: 'AR',
     sources: [
       { id: 'adefa', name: 'ADEFA', fullName: 'Asociación de Fábricas de Automotores', type: 'camara', scope: 'Cámara de Fabricantes Terminales', url: 'https://www.adefa.org.ar' },
@@ -202,13 +203,13 @@ export const ECONOMIC_TOPICS: EconomicTopic[] = [
     id: 'credito_salarios',
     name: 'Empleo, Pobreza, Salarios y Crédito',
     shortName: 'Empleo, Salarios & Crédito',
-    tagline: 'Desocupación y pobreza (EPH INDEC), salario formal (RIPTE), índice ICL y escrituras notariales',
+    tagline: 'Desocupación y pobreza (EPH INDEC), salario formal (RIPTE), índice ICL y crédito',
     description: 'Indicadores socioeconómicos y laborales del INDEC (desempleo y pobreza en personas), evolución del salario formal registrado, actualización de alquileres y financiamiento al sector privado.',
     iconName: 'Building',
     accentColor: 'amber',
     imageUrl: 'https://images.unsplash.com/photo-1550751827-4bd374c3f58b?auto=format&fit=crop&w=1200&q=80',
     imageAlt: 'Topología telemétrica de flujos de crédito, masa salarial y escrituras de dominio',
-    visualSummary: 'RIPTE $2,02M · Desempleo 7,9% · Pobreza 32,3%',
+    visualSummary: 'RIPTE · Desocupación · Pobreza · ICL',
     country: 'AR',
     sources: [
       { id: 'indec_eph', name: 'INDEC (EPH)', fullName: 'Instituto Nacional de Estadística y Censos - Encuesta Permanente de Hogares', type: 'publica', scope: 'Mercado de Trabajo, Desocupación y Pobreza', url: 'https://www.indec.gob.ar' },
@@ -232,7 +233,7 @@ export const ECONOMIC_TOPICS: EconomicTopic[] = [
  * 32 Variables Económicas Oficiales de Argentina
  * Calibradas con datos rigurosos y variaciones estrictas contra el dato publicado anterior.
  */
-export const ARGENTINA_ECONOMIC_VARIABLES: EconomicVariable[] = [
+const ALL_ARGENTINA_VARIABLES: EconomicVariable[] = [
   // ==========================================
   // TEMA 1: MERCADO CAMBIARIO Y DIVISAS
   // ==========================================
@@ -594,33 +595,24 @@ export const ARGENTINA_ECONOMIC_VARIABLES: EconomicVariable[] = [
   },
   {
     id: 'rem_inflacion_esperada',
-    name: 'REM BCRA - Inflación Esperada (Mediana)',
+    name: 'REM BCRA - Inflación esperada a 12 meses',
     category: 'MACRO_INFLATION_FISCAL',
     topicId: 'precios_inflacion',
     sourceType: 'publica',
     country: 'AR',
-    value: 2.1,
-    unit: '% mensual',
+    value: 21.0,
+    unit: '% interanual',
     frequency: 'Mensual',
-    source: 'BCRA',
-    sourceUrl: 'https://www.bcra.gob.ar/apis-banco-central/',
-    description: 'Proyección mensual de inflación general para los próximos 30 días relevada entre más de 40 consultoras y entidades bancarias por el BCRA (API oficial v4.0).',
-    lastUpdated: '2026-09-30',
-    change: 0.10,
-    changePercent: 0.10,
+    source: 'BCRA (REM)',
+    sourceUrl: 'https://www.bcra.gob.ar/relevamiento-expectativas-de-mercado-rem/',
+    description: 'Mediana de la inflación esperada para los próximos 12 meses (variación % interanual) del Relevamiento de Expectativas de Mercado (REM) del BCRA. Valor de referencia hasta la primera consulta a la API oficial.',
+    lastUpdated: '2026-10-31',
+    change: 0,
+    changePercent: 0,
     changeUnit: 'p.p.',
     comparisonLabel: 'vs. relevamiento anterior BCRA',
-    prevPublishedValue: 2.0,
     history: [
-      { date: '2024-01-31', value: 21.9 },
-      { date: '2024-06-30', value: 5.2 },
-      { date: '2024-12-31', value: 3.2 },
-      { date: '2025-06-30', value: 2.6 },
-      { date: '2025-12-31', value: 2.4 },
-      { date: '2026-03-31', value: 2.3 },
-      { date: '2026-06-30', value: 2.0 },
-      { date: '2026-08-31', value: 2.0 },
-      { date: '2026-09-30', value: 2.1 }
+      { date: '2026-10-31', value: 21.0 }
     ]
   },
   {
@@ -1324,3 +1316,13 @@ export const ARGENTINA_ECONOMIC_VARIABLES: EconomicVariable[] = [
     ]
   }
 ];
+
+
+// Solo variables de fuentes oficiales (ver officialPolicy.ts)
+export const ARGENTINA_ECONOMIC_VARIABLES: EconomicVariable[] = onlyOfficial(ALL_ARGENTINA_VARIABLES);
+
+export const ECONOMIC_TOPICS: EconomicTopic[] = ALL_ECONOMIC_TOPICS.map(t => ({
+  ...t,
+  variableIds: t.variableIds.filter(isOfficialVariableId),
+  sources: t.sources.filter(src => src.type !== 'camara'),
+}));

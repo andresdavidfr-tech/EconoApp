@@ -40,7 +40,7 @@ const daysBetween = (a: string, b: string) =>
 // API de Series de Tiempo (datos.gob.ar). Se piden valores crudos y se calcula la variación
 // localmente, para no depender de cómo expresa la API los porcentajes.
 
-async function fetchSeries(id: string, last: number): Promise<{ date: string; value: number }[]> {
+export async function fetchSeries(id: string, last: number): Promise<{ date: string; value: number }[]> {
   const j = await getJson(`https://apis.datos.gob.ar/series/api/series/?ids=${id}&last=${last}&format=json`);
   const rows = j?.data;
   if (!Array.isArray(rows)) throw new Error(`INDEC ${id}: respuesta inesperada`);
@@ -96,20 +96,22 @@ export async function fetchIndec(): Promise<LiveValue[]> {
 // El id de la serie se descubre con el buscador de la API (no se fija a mano) y se recuerda en memoria.
 
 const seriesIdCache = new Map<string, string>();
+const seriesTextCache = new Map<string, string>();
+export const getSeriesText = (id: string) => seriesTextCache.get(id) ?? '';
 
-async function discoverSeries(query: string, accept: (text: string) => boolean): Promise<string> {
-  const cached = seriesIdCache.get(query);
+export async function discoverSeries(query: string, accept: (text: string) => boolean, freq = 'P1M'): Promise<string> {
+  const cached = seriesIdCache.get(`${query}|${freq}`);
   if (cached) return cached;
   const j = await getJson(`https://apis.datos.gob.ar/series/api/search/?q=${encodeURIComponent(query)}&limit=30`);
   const items: any[] = Array.isArray(j?.data) ? j.data : [];
   for (const it of items) {
     const f = it?.field;
     if (!f?.id) continue;
-    const freq = String(f.frequency ?? '');
-    if (freq && !freq.includes('P1M')) continue; // solo series mensuales
+    if (freq && !String(f.frequency ?? '').includes(freq) && String(f.frequency ?? '')) continue; // solo la periodicidad pedida
     const text = normalize(`${f.title ?? ''} ${f.description ?? ''}`);
     if (accept(text)) {
-      seriesIdCache.set(query, String(f.id));
+      seriesIdCache.set(`${query}|${freq}`, String(f.id));
+      seriesTextCache.set(String(f.id), text);
       return String(f.id);
     }
   }
@@ -168,37 +170,6 @@ export async function fetchBna(today: string): Promise<LiveValue[]> {
   }
   return out;
 }
-
-/* --------------------- Cotizaciones financieras --------------------- */
-// Blue, MEP, CCL, tarjeta y cripto no tienen fuente oficial: se toman de DolarApi (tercero).
-
-const DOLARAPI_MAP: Record<string, string> = {
-  oficial: 'bna_dolar_billete',
-  blue: 'dolar_blue',
-  bolsa: 'dolar_mep_byma',
-  contadoconliqui: 'dolar_ccl_byma',
-  tarjeta: 'dolar_tarjeta',
-  cripto: 'dolar_cripto',
-};
-
-export async function fetchDolarApi(today: string, skipIds: Set<string>): Promise<LiveValue[]> {
-  const data = await getJson('https://dolarapi.com/v1/dolares', 8000);
-  if (!Array.isArray(data)) throw new Error('DolarApi: respuesta inesperada');
-  const out: LiveValue[] = [];
-  for (const item of data) {
-    const id = DOLARAPI_MAP[item?.casa];
-    if (!id || skipIds.has(id)) continue;
-    const value = Number(item.venta);
-    if (!(value > 0)) continue;
-    out.push({
-      id, value, date: today, tol: 0.15,
-      extra: Number.isFinite(Number(item.compra)) ? { compra: Number(item.compra) } : undefined
-    });
-  }
-  if (out.length === 0) throw new Error('DolarApi: sin cotizaciones válidas');
-  return out;
-}
-
 
 /* ------------------- INDEC: IPC con variación mensual e interanual ------------------- */
 
@@ -306,4 +277,45 @@ export async function fetchSgs(code: number, last = 13): Promise<SgsPoint[]> {
   const pts = parseSgs(await getJson(`https://api.bcb.gov.br/dados/serie/bcdata.sgs.${code}/dados/ultimos/${last}?formato=json`));
   if (pts.length === 0) throw new Error(`BCB SGS ${code}: sin datos`);
   return pts;
+}
+
+
+/* ------------- INDEC / MECON vía Series de Tiempo: variables periódicas ------------- */
+
+export interface PeriodicValue {
+  value: number;
+  date: string;               // período de referencia (YYYY-MM-DD)
+  history: { date: string; value: number }[];
+  seriesId: string;
+}
+
+const toPct = (x: number) => (x > 0 && x <= 1.2 ? x * 100 : x); // algunas series vienen como fracción
+
+/** Nivel de una serie descubierta por texto, con la transformación indicada. */
+export async function fetchPeriodic(opts: {
+  query: string;
+  accept: (text: string) => boolean;
+  freq: 'P1M' | 'P3M' | 'P6M';
+  last: number;
+  min: number; max: number;
+  fixedId?: string;
+  transform?: (x: number) => number;
+}): Promise<PeriodicValue> {
+  const id = opts.fixedId ?? await discoverSeries(opts.query, opts.accept, opts.freq);
+  const tf = opts.transform ?? ((x: number) => x);
+  const rows = (await fetchSeries(id, opts.last))
+    .map(r => ({ date: r.date.slice(0, 10), value: Number(tf(r.value).toFixed(2)) }))
+    .filter(r => r.value >= opts.min && r.value <= opts.max)
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const last = rows[rows.length - 1];
+  if (!last) throw new Error(`Serie ${id}: sin valores dentro del rango esperado`);
+  return { value: last.value, date: last.date, history: rows, seriesId: id };
+}
+
+export { toPct };
+
+/** Variación mensual (%) a partir de un índice mensual (IPIM, etc.). */
+export function monthlyPctFromIndex(rows: { date: string; value: number }[]): { value: number; date: string; history: { date: string; value: number }[] } | null {
+  const r = ipcFromIndex(rows);
+  return r ? { value: r.monthly, date: r.date, history: r.history } : null;
 }

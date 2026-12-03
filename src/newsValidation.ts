@@ -29,9 +29,6 @@ const AUTHORIZED_PRIMARY_ORGANISMS = [
   "BNA",
   "BANCO DE LA NACIÓN",
   "BANCO NACION",
-  "BYMA",
-  "CIARA-CEC",
-  "CIARA",
   "ARCA",
   "AFIP",
   "MECON",
@@ -51,8 +48,7 @@ const AUTHORIZED_PRIMARY_ORGANISMS = [
   "FEDERAL RESERVE",
   "FED",
   "JP MORGAN",
-  "BLOOMBERG",
-  "ADEFA"
+  "BLOOMBERG"
 ];
 
 /**
