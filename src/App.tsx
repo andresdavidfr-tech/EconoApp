@@ -482,6 +482,21 @@ function freshnessInfo(v: { id?: string; fetchedAt?: string; lastUpdated?: strin
   return { text: 'Valor de referencia (sin consulta a la fuente)', live: false };
 }
 
+
+/**
+ * Color pastel por tema: las variables del mismo tema comparten fondo para reconocerlas de un vistazo.
+ * (Clases completas para que Tailwind las detecte.)
+ */
+const TOPIC_TINTS: Record<string, { card: string; chip: string; dot: string }> = {
+  cambiario_divisas: { card: 'bg-amber-50 hover:bg-amber-100/70 border-amber-200/80 hover:border-amber-400', chip: 'bg-amber-50 border-amber-200 text-amber-900', dot: 'bg-amber-300' },
+  precios_inflacion: { card: 'bg-rose-50 hover:bg-rose-100/70 border-rose-200/80 hover:border-rose-400', chip: 'bg-rose-50 border-rose-200 text-rose-900', dot: 'bg-rose-300' },
+  tasas_ahorro: { card: 'bg-sky-50 hover:bg-sky-100/70 border-sky-200/80 hover:border-sky-400', chip: 'bg-sky-50 border-sky-200 text-sky-900', dot: 'bg-sky-300' },
+  actividad_industria: { card: 'bg-emerald-50 hover:bg-emerald-100/70 border-emerald-200/80 hover:border-emerald-400', chip: 'bg-emerald-50 border-emerald-200 text-emerald-900', dot: 'bg-emerald-300' },
+  credito_salarios: { card: 'bg-violet-50 hover:bg-violet-100/70 border-violet-200/80 hover:border-violet-400', chip: 'bg-violet-50 border-violet-200 text-violet-900', dot: 'bg-violet-300' },
+};
+const DEFAULT_TINT = { card: 'bg-white hover:bg-slate-50/90 border-slate-200/90 hover:border-blue-500/80', chip: 'bg-white border-slate-200 text-slate-700', dot: 'bg-slate-300' };
+const topicTint = (topicId?: string) => (topicId && TOPIC_TINTS[topicId]) || DEFAULT_TINT;
+
 export default function App() {
   // --- Country Selection State (defaults to AR or persisted) ---
   const [selectedCountry, setSelectedCountry] = useState<CountryCode>(() => {
@@ -1422,6 +1437,15 @@ export default function App() {
         {/* ============================================================ */}
         {activeTab === 'temas' && (
           <div className="space-y-2.5">
+            {/* Leyenda de colores por tema */}
+            <div className="flex flex-wrap items-center gap-1.5" aria-label="Colores por tema">
+              {topics.map(t => (
+                <span key={t.id} className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-semibold ${topicTint(t.id).chip}`}>
+                  <span className={`w-2 h-2 rounded-full ${topicTint(t.id).dot}`} />
+                  {t.shortName}
+                </span>
+              ))}
+            </div>
             {/* Grid de Recuadros Ultra-Optimizados: 3x3 (3 columnas x 3 filas) */}
             {isPairedView ? (
               /* MODO PARES: 2 variables complementarias dentro de cada recuadro (ej: Blue a la derecha de Oficial) */
@@ -1486,7 +1510,7 @@ export default function App() {
                     return (
                       <div
                         key={pair.id}
-                        className="rounded-xl sm:rounded-2xl bg-white border border-slate-200/90 hover:border-blue-400/80 transition-all duration-200 shadow-2xs hover:shadow-xs grid grid-cols-2 divide-x divide-slate-100 min-h-[78px] sm:h-[82px] overflow-hidden"
+                        className={`rounded-xl sm:rounded-2xl border ${topicTint(pair.left.topicId).card} transition-all duration-200 shadow-2xs hover:shadow-xs grid grid-cols-2 divide-x divide-slate-200/60 min-h-[78px] sm:h-[82px] overflow-hidden`}
                       >
                         {renderSubItem(pair.left, 'left')}
                         {pair.right ? (
@@ -1521,7 +1545,7 @@ export default function App() {
                       <div
                         key={variable.id}
                         onClick={() => openVariableInspector(variable.id)}
-                        className="group relative rounded-xl sm:rounded-2xl bg-white hover:bg-slate-50/90 border border-slate-200/90 hover:border-blue-500/80 p-2 sm:p-2.5 transition-all duration-200 cursor-pointer shadow-2xs hover:shadow-xs active:scale-[0.99] flex flex-col justify-between h-[78px] sm:h-[82px]"
+                        className={`group relative rounded-xl sm:rounded-2xl border ${topicTint(variable.topicId).card} p-2 sm:p-2.5 transition-all duration-200 cursor-pointer shadow-2xs hover:shadow-xs active:scale-[0.99] flex flex-col justify-between h-[78px] sm:h-[82px]`}
                       >
                         {/* Fila Superior: MetaIcon + Nombre + Fuente */}
                         <div className="flex items-center justify-between gap-1.5 min-w-0">
@@ -1630,7 +1654,7 @@ export default function App() {
                     return (
                       <div
                         onClick={() => openVariableInspector('bcb_dolar_ptax_venda')}
-                        className="group rounded-2xl bg-white border border-slate-200/90 hover:border-blue-500/80 cursor-pointer transition-all shadow-2xs hover:shadow-xs p-4 sm:p-5 flex flex-col justify-between space-y-3"
+                        className={`group rounded-2xl border ${topicTint("cambiario_divisas").card} cursor-pointer transition-all shadow-2xs hover:shadow-xs p-4 sm:p-5 flex flex-col justify-between space-y-3`}
                       >
                         {/* Header estilo Meta Account Center */}
                         <div className="flex items-center justify-between gap-3">
@@ -1689,7 +1713,7 @@ export default function App() {
                     return (
                       <div
                         onClick={() => openVariableInspector('bcb_dolar_turismo')}
-                        className="group rounded-2xl bg-white border border-slate-200/90 hover:border-blue-500/80 cursor-pointer transition-all shadow-2xs hover:shadow-xs p-4 sm:p-5 flex flex-col justify-between space-y-3"
+                        className={`group rounded-2xl border ${topicTint("cambiario_divisas").card} cursor-pointer transition-all shadow-2xs hover:shadow-xs p-4 sm:p-5 flex flex-col justify-between space-y-3`}
                       >
                         {/* Header estilo Meta Account Center */}
                         <div className="flex items-center justify-between gap-3">
@@ -1792,7 +1816,7 @@ export default function App() {
                     return (
                       <div
                         onClick={() => openVariableInspector(bnaBillete.id)}
-                        className="group rounded-2xl bg-white border border-slate-200/90 hover:border-blue-500/80 cursor-pointer transition-all shadow-2xs hover:shadow-xs p-4 sm:p-5 flex flex-col justify-between space-y-3"
+                        className={`group rounded-2xl border ${topicTint("cambiario_divisas").card} cursor-pointer transition-all shadow-2xs hover:shadow-xs p-4 sm:p-5 flex flex-col justify-between space-y-3`}
                       >
                         {/* Header estilo Meta Account Center */}
                         <div className="flex items-center justify-between gap-3">
@@ -1847,7 +1871,7 @@ export default function App() {
                     return (
                       <div
                         onClick={() => openVariableInspector(bnaDivisa.id)}
-                        className="group rounded-2xl bg-white border border-slate-200/90 hover:border-blue-500/80 cursor-pointer transition-all shadow-2xs hover:shadow-xs p-4 sm:p-5 flex flex-col justify-between space-y-3"
+                        className={`group rounded-2xl border ${topicTint("cambiario_divisas").card} cursor-pointer transition-all shadow-2xs hover:shadow-xs p-4 sm:p-5 flex flex-col justify-between space-y-3`}
                       >
                         {/* Header estilo Meta Account Center */}
                         <div className="flex items-center justify-between gap-3">
@@ -1918,9 +1942,9 @@ export default function App() {
                       <div
                         key={item.id}
                         onClick={() => openVariableInspector(item.id)}
-                        className={`group rounded-2xl bg-white border ${
-                          item.id === 'riesgo_pais_embi' ? 'border-amber-300 ring-1 ring-amber-300/40' : 'border-slate-200/90'
-                        } hover:border-blue-500/80 cursor-pointer shadow-2xs hover:shadow-xs p-3.5 flex flex-col justify-between transition-all`}
+                        className={`group rounded-2xl border ${topicTint(targetVar?.topicId).card} ${
+                          item.id === 'riesgo_pais_embi' ? 'ring-1 ring-amber-300/40' : ''
+                        } cursor-pointer shadow-2xs hover:shadow-xs p-3.5 flex flex-col justify-between transition-all`}
                       >
                         <div className="flex items-center justify-between gap-1 mb-2">
                           <div className="flex items-center gap-2 min-w-0">
