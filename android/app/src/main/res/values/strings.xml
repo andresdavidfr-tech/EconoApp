@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Econoapp</string>
+    <string name="title_activity_main">Econoapp</string>
+    <string name="package_name">ar.econoapp.app</string>
+    <string name="custom_url_scheme">ar.econoapp.app</string>
+</resources>

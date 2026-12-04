@@ -20,12 +20,21 @@ export async function fetchUniversalVariables(country: 'AR' | 'BR'): Promise<Eco
     if (res.ok) {
       const data = await res.json();
       if (Array.isArray(data) && data.length > 0) {
+        try { localStorage.setItem(`econo_cache_${country}`, JSON.stringify({ at: Date.now(), data })); } catch { /* sin espacio */ }
         return syncVariablesToCurrentDate(data).updatedVariables;
       }
     }
   } catch {
     // Backend API unavailable (e.g. running on Vercel static build)
   }
+
+  // 1b. Sin conexión: se muestra el último dato oficial descargado (con su fecha real), no valores de ejemplo
+  try {
+    const cached = JSON.parse(localStorage.getItem(`econo_cache_${country}`) || 'null');
+    if (cached && Array.isArray(cached.data) && cached.data.length > 0 && Date.now() - cached.at < 7 * 86400000) {
+      return syncVariablesToCurrentDate(cached.data.map((v: EconomicVariable) => ({ ...v, live: false }))).updatedVariables;
+    }
+  } catch { /* caché inválida */ }
 
   // 2. Contingencia en el cliente: solo API oficial del BCRA (sin intermediarios)
   if (country === 'AR') {

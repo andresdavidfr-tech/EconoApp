@@ -720,6 +720,20 @@ async function startServer() {
   app.set("trust proxy", 1);
   app.use(express.json({ limit: "100kb" }));
 
+  // CORS para la app móvil (Capacitor): solo lectura (GET) desde los orígenes del WebView
+  const NATIVE_ORIGINS = new Set(["https://localhost", "http://localhost", "capacitor://localhost", "ionic://localhost"]);
+  app.use("/api", (req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin && NATIVE_ORIGINS.has(origin) && (req.method === "GET" || req.method === "OPTIONS")) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Vary", "Origin");
+      res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+      if (req.method === "OPTIONS") return res.sendStatus(204);
+    }
+    next();
+  });
+
   // API 1: Health check
   app.get("/api/health", (req, res) => {
     res.json({ status: "ok", time: new Date().toISOString() });
