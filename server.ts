@@ -931,6 +931,15 @@ async function startServer() {
   });
 
   // Serve static files / Vite asset builder pipeline
+  // Digital Asset Links: vincula la app de Android (TWA) con este sitio. Se configura por variables de entorno.
+  //   ANDROID_PACKAGE_NAME=ar.econoapp.app   ANDROID_SHA256_FINGERPRINTS=AA:BB:...,CC:DD:... (huellas de la firma de Play)
+  app.get("/.well-known/assetlinks.json", (_req, res) => {
+    const pkg = process.env.ANDROID_PACKAGE_NAME;
+    const prints = (process.env.ANDROID_SHA256_FINGERPRINTS || "").split(",").map(x => x.trim()).filter(Boolean);
+    if (!pkg || prints.length === 0) return res.status(404).json({ error: "assetlinks no configurado" });
+    res.json([{ relation: ["delegate_permission/common.handle_all_urls"], target: { namespace: "android_app", package_name: pkg, sha256_cert_fingerprints: prints } }]);
+  });
+
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
       server: { middlewareMode: true },
